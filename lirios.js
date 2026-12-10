@@ -6,8 +6,16 @@ const http = require('http');
 const path = require('path');
 const { exec } = require('child_process');
 
-const ART_FILE = path.join(__dirname, 'ascii-art.txt');
+const DEFAULT_ART_FILE = path.join(__dirname, 'ascii-art (400c).txt');
 const IMG_FILE = path.join(__dirname, 'img', 'flor_sem_fundo.png');
+
+function resolveArtFile(argv) {
+  const fileIdx = argv.indexOf('--file');
+  if (fileIdx !== -1 && argv[fileIdx + 1]) {
+    return path.resolve(argv[fileIdx + 1]);
+  }
+  return DEFAULT_ART_FILE;
+}
 
 // ============================================================================
 // Carrega ascii-art.txt preservando 100% dos caracteres originais
@@ -404,7 +412,8 @@ function buildHtml(art, seg, options) {
     let totalH = 0;
     let originX = 0;
     let originY = 0;
-    let userZoom = 1.0;
+    const DEFAULT_ZOOM = 0.75;
+    let userZoom = DEFAULT_ZOOM;
     let panX = 0;
     let panY = 0;
     let dragging = false;
@@ -419,6 +428,73 @@ function buildHtml(art, seg, options) {
     const colorBuffer = document.createElement('canvas');
     const colorCtx = colorBuffer.getContext('2d');
     let colorBufferReady = false;
+
+    // Partículas delicadas no fundo que dançam sincronizadas com a brisa das folhas
+    const MOTE_PALETTE = [
+      '246,231,236', // marfim suave
+      '236,158,184', // rosa pétala
+      '234,210,154', // pólen dourado
+      '158,194,136', // verde folha suave
+    ];
+    const motes = [];
+    for (let i = 0; i < 58; i++) {
+      const depth = 0.35 + Math.random() * 0.65;
+      motes.push({
+        x: Math.random(),
+        y: Math.random(),
+        vx: (0.008 + Math.random() * 0.014) * depth,
+        vy: (-0.003 - Math.random() * 0.007) * depth,
+        radius: (0.9 + Math.random() * 1.5) * depth,
+        phaseX: Math.random() * Math.PI * 2,
+        phaseY: Math.random() * Math.PI * 2,
+        phaseTwinkle: Math.random() * Math.PI * 2,
+        swayFreq: 0.7 + Math.random() * 0.9,
+        depth,
+        rgb: MOTE_PALETTE[i % MOTE_PALETTE.length],
+      });
+    }
+
+    function drawWindMotes(t, vw, vh, breezeStrength) {
+      const globalFade = smoothstep(0.3, 2.2, t);
+      if (globalFade <= 0.01) return;
+
+      // Usa a mesma cadência da brisa das folhas para os pontos dançarem em sintonia
+      const windGust = 0.72 + 0.28 * Math.sin(t * 0.34);
+      const windWave = Math.sin(t * 1.05) + 0.42 * Math.sin(t * 0.62 + 1.3);
+
+      for (let i = 0; i < motes.length; i++) {
+        const m = motes[i];
+        const baseX = ((m.x + t * m.vx * (0.75 + 0.35 * windGust)) % 1 + 1) % 1;
+        const baseY = ((m.y + t * m.vy) % 1 + 1) % 1;
+
+        // Balanço orgânico ("sambando" com o vento)
+        const danceX = (Math.sin(t * m.swayFreq + m.phaseX) * 18 + windWave * 14 * breezeStrength) * m.depth;
+        const danceY = Math.sin(t * (m.swayFreq * 1.15) + m.phaseY) * 12 * m.depth;
+
+        const px = baseX * vw + danceX;
+        const py = baseY * vh + danceY;
+
+        const twinkle = 0.30 + 0.70 * (0.5 + 0.5 * Math.sin(t * 1.5 + m.phaseTwinkle));
+        const alpha = globalFade * twinkle * (0.18 + 0.30 * m.depth);
+
+        const rgb = colorMode
+          ? m.rgb
+          : (darkTheme ? '228,228,226' : '50,50,50');
+
+        // Halo suave nos pontos um pouco maiores
+        if (m.radius > 1.35) {
+          ctx.fillStyle = 'rgba(' + rgb + ',' + (alpha * 0.25).toFixed(3) + ')';
+          ctx.beginPath();
+          ctx.arc(px, py, m.radius * 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = 'rgba(' + rgb + ',' + alpha.toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(px, py, m.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
 
     function clamp(v, lo, hi) {
       return v < lo ? lo : v > hi ? hi : v;
@@ -563,7 +639,7 @@ function buildHtml(art, seg, options) {
 
       const sizeByW = availW / (W * ratioW);
       const sizeByH = availH / (H * ratioH);
-      const baseSize = Math.max(2.0, Math.min(sizeByW, sizeByH));
+      const baseSize = Math.max(1.5, Math.min(sizeByW, sizeByH));
       fontSize = baseSize * userZoom;
 
       ctx.font = fontSpec(fontSize);
@@ -582,8 +658,8 @@ function buildHtml(art, seg, options) {
     window.addEventListener('wheel', (e) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      userZoom = clamp(userZoom * factor, 0.75, 4.0);
-      if (userZoom <= 1.02) { panX = 0; panY = 0; }
+      userZoom = clamp(userZoom * factor, 0.5, 4.0);
+      if (userZoom <= DEFAULT_ZOOM + 0.02) { panX = 0; panY = 0; }
       resize();
     }, { passive: false });
 
@@ -626,6 +702,9 @@ function buildHtml(art, seg, options) {
 
       ctx.fillStyle = darkTheme ? '#161616' : '#f8f8f7';
       ctx.fillRect(0, 0, vw, vh);
+
+      // Pontos suaves no fundo dançando com a mesma brisa das pétalas
+      drawWindMotes(t, vw, vh, breezeStrength);
 
       ctx.font = fontSpec(fontSize);
       ctx.textBaseline = 'top';
@@ -735,14 +814,14 @@ function buildHtml(art, seg, options) {
         darkTheme = !darkTheme;
         applyThemeStyles();
       } else if (e.key === '+' || e.key === '=') {
-        userZoom = clamp(userZoom * 1.15, 0.75, 4.0);
+        userZoom = clamp(userZoom * 1.15, 0.5, 4.0);
         resize();
       } else if (e.key === '-') {
-        userZoom = clamp(userZoom / 1.15, 0.75, 4.0);
-        if (userZoom <= 1.02) { panX = 0; panY = 0; }
+        userZoom = clamp(userZoom / 1.15, 0.5, 4.0);
+        if (userZoom <= DEFAULT_ZOOM + 0.02) { panX = 0; panY = 0; }
         resize();
       } else if (e.key === '0') {
-        userZoom = 1.0; panX = 0; panY = 0;
+        userZoom = DEFAULT_ZOOM; panX = 0; panY = 0;
         resize();
       }
     });
@@ -774,6 +853,7 @@ function openBrowser(url) {
   });
 }
 
+const ART_FILE = resolveArtFile(process.argv);
 const useColor = !process.argv.includes('--no-color');
 const noOpen = process.argv.includes('--no-open');
 const hasRefImage = fs.existsSync(IMG_FILE);
@@ -814,7 +894,8 @@ const server = http.createServer((req, res) => {
 server.listen(0, '127.0.0.1', () => {
   const { port } = server.address();
   const url = `http://127.0.0.1:${port}/`;
-  console.log(`Lírios em ASCII (${useColor ? 'colorido' : 'sem cor'}) rodando em ${url}`);
+  const artName = path.basename(ART_FILE);
+  console.log(`Lírios em ASCII [${artName} • ${useColor ? 'colorido' : 'sem cor'}] rodando em ${url}`);
   console.log('Pressione Q ou Esc na janela, feche a aba ou use Ctrl+C aqui para sair.');
   if (!noOpen) {
     openBrowser(url);
