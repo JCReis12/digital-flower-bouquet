@@ -10,7 +10,6 @@ const ART_FILE = path.join(__dirname, 'ascii-art.txt');
 
 // ============================================================================
 // Carrega ascii-art.txt preservando 100% dos caracteres originais
-// (remove apenas margens completamente vazias ao redor)
 // ============================================================================
 function loadTrimmedArt(filePath) {
   if (!fs.existsSync(filePath)) {
@@ -56,10 +55,236 @@ function loadTrimmedArt(filePath) {
 }
 
 // ============================================================================
-// Gera a página HTML/Canvas que exibe todos os caracteres originais com nitidez
+// Segmentação botânica geodésica (identifica cada flor, botão e caule real
+// seguindo os pixels conectados da arte — sem cortes em quadrantes)
 // ============================================================================
-function buildHtml(art) {
-  const artJson = JSON.stringify(art);
+function createMinHeap() {
+  const idxs = [];
+  const costs = [];
+  return {
+    get size() {
+      return idxs.length;
+    },
+    push(idx, cost) {
+      let i = idxs.length;
+      idxs.push(idx);
+      costs.push(cost);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (costs[p] <= cost) break;
+        idxs[i] = idxs[p];
+        costs[i] = costs[p];
+        i = p;
+      }
+      idxs[i] = idx;
+      costs[i] = cost;
+    },
+    pop() {
+      const topIdx = idxs[0];
+      const topCost = costs[0];
+      const lastIdx = idxs.pop();
+      const lastCost = costs.pop();
+      const n = idxs.length;
+      if (n > 0) {
+        let i = 0;
+        while (true) {
+          const l = (i << 1) + 1;
+          const r = l + 1;
+          let s = i;
+          if (l < n && costs[l] < lastCost) s = l;
+          if (r < n && costs[r] < (s === i ? lastCost : costs[l])) s = r;
+          if (s === i) break;
+          idxs[i] = idxs[s];
+          costs[i] = costs[s];
+          i = s;
+        }
+        idxs[i] = lastIdx;
+        costs[i] = lastCost;
+      }
+      return [topIdx, topCost];
+    },
+  };
+}
+
+function segmentBouquet(art) {
+  const W = art.width;
+  const H = art.height;
+  const N = W * H;
+
+  const isInk = new Uint8Array(N);
+  for (let y = 0; y < H; y++) {
+    const line = art.lines[y];
+    const rowOff = y * W;
+    for (let x = 0; x < W; x++) {
+      isInk[rowOff + x] = line[x] !== ' ' ? 1 : 0;
+    }
+  }
+
+  // Órgãos reais do buquê com âncora de crescimento (base/cálice) e sequência temporal
+  const organs = [
+    // 0: Caules e folhas da base (crescem de baixo para cima)
+    { id: 0, ax: 0.38, ay: 0.95, start: 0.0, dur: 2.1 },
+    // 1: Lírio inferior direito (desabrocha a partir do seu cálice)
+    { id: 1, ax: 0.60, ay: 0.68, start: 1.8, dur: 2.1 },
+    // 2: Lírio médio esquerdo
+    { id: 2, ax: 0.39, ay: 0.51, start: 3.5, dur: 2.1 },
+    // 3: Botão médio direito
+    { id: 3, ax: 0.69, ay: 0.45, start: 5.2, dur: 1.4 },
+    // 4: Lírio superior direito
+    { id: 4, ax: 0.60, ay: 0.25, start: 6.1, dur: 2.1 },
+    // 5: Botão superior esquerdo
+    { id: 5, ax: 0.41, ay: 0.24, start: 7.8, dur: 1.5 },
+  ];
+
+  // Sementes dentro do núcleo real de cada órgão botânico
+  const seeds = [
+    // 0: caules e folhas inferiores
+    { id: 0, nx: 0.37, ny: 0.92 },
+    { id: 0, nx: 0.39, ny: 0.78 },
+    { id: 0, nx: 0.21, ny: 0.65 },
+    { id: 0, nx: 0.25, ny: 0.75 },
+    { id: 0, nx: 0.68, ny: 0.89 },
+    { id: 0, nx: 0.45, ny: 0.56 },
+    // 1: lírio inferior direito
+    { id: 1, nx: 0.74, ny: 0.65 },
+    { id: 1, nx: 0.63, ny: 0.66 },
+    { id: 1, nx: 0.86, ny: 0.67 },
+    // 2: lírio médio esquerdo
+    { id: 2, nx: 0.30, ny: 0.42 },
+    { id: 2, nx: 0.16, ny: 0.43 },
+    { id: 2, nx: 0.42, ny: 0.42 },
+    // 3: botão médio direito
+    { id: 3, nx: 0.80, ny: 0.38 },
+    { id: 3, nx: 0.73, ny: 0.43 },
+    // 4: lírio superior direito
+    { id: 4, nx: 0.68, ny: 0.18 },
+    { id: 4, nx: 0.58, ny: 0.20 },
+    { id: 4, nx: 0.80, ny: 0.21 },
+    // 5: botão superior esquerdo
+    { id: 5, nx: 0.36, ny: 0.11 },
+    { id: 5, nx: 0.39, ny: 0.19 },
+  ];
+
+  const dist = new Float64Array(N).fill(1e12);
+  const label = new Int8Array(N).fill(-1);
+  const heap = createMinHeap();
+
+  for (const s of seeds) {
+    const sx = Math.min(W - 1, Math.max(0, Math.round(s.nx * (W - 1))));
+    const sy = Math.min(H - 1, Math.max(0, Math.round(s.ny * (H - 1))));
+    const idx = sy * W + sx;
+    dist[idx] = 0;
+    label[idx] = s.id;
+    heap.push(idx, 0);
+  }
+
+  const dirs = [
+    [-1, 0, 1.0],
+    [1, 0, 1.0],
+    [0, -1, 1.0],
+    [0, 1, 1.0],
+    [-1, -1, 1.414],
+    [1, -1, 1.414],
+    [-1, 1, 1.414],
+    [1, 1, 1.414],
+  ];
+
+  // Dijkstra multi-fonte: atravessar ar vazio custa 10x mais que seguir as pétalas conectadas
+  while (heap.size > 0) {
+    const [idx, d] = heap.pop();
+    if (d > dist[idx]) continue;
+    const x = idx % W;
+    const y = (idx - x) / W;
+    const lbl = label[idx];
+
+    for (let k = 0; k < dirs.length; k++) {
+      const nx = x + dirs[k][0];
+      const ny = y + dirs[k][1];
+      if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const nIdx = ny * W + nx;
+      const weight = isInk[nIdx] ? 1.0 : 10.0;
+      const nd = d + dirs[k][2] * weight;
+      if (nd < dist[nIdx]) {
+        dist[nIdx] = nd;
+        label[nIdx] = lbl;
+        heap.push(nIdx, nd);
+      }
+    }
+  }
+
+  // Calcula distância geodésica a partir do cálice/base de cada órgão para crescer ao longo das pétalas
+  const growthDist = new Float64Array(N).fill(0);
+
+  for (const org of organs) {
+    const oDist = new Float64Array(N).fill(1e12);
+    const oHeap = createMinHeap();
+    const ax = Math.min(W - 1, Math.max(0, Math.round(org.ax * (W - 1))));
+    const ay = Math.min(H - 1, Math.max(0, Math.round(org.ay * (H - 1))));
+    const startIdx = ay * W + ax;
+    oDist[startIdx] = 0;
+    oHeap.push(startIdx, 0);
+
+    let maxD = 1;
+
+    while (oHeap.size > 0) {
+      const [idx, d] = oHeap.pop();
+      if (d > oDist[idx]) continue;
+      if (isInk[idx] && label[idx] === org.id && d > maxD) {
+        maxD = d;
+      }
+      const x = idx % W;
+      const y = (idx - x) / W;
+
+      for (let k = 0; k < dirs.length; k++) {
+        const nx = x + dirs[k][0];
+        const ny = y + dirs[k][1];
+        if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+        const nIdx = ny * W + nx;
+        const sameOrgan = label[nIdx] === org.id;
+        const weight = sameOrgan ? (isInk[nIdx] ? 1.0 : 3.5) : 18.0;
+        const nd = d + dirs[k][2] * weight;
+        if (nd < oDist[nIdx]) {
+          oDist[nIdx] = nd;
+          oHeap.push(nIdx, nd);
+        }
+      }
+    }
+
+    for (let i = 0; i < N; i++) {
+      if (isInk[i] && label[i] === org.id) {
+        growthDist[i] = Math.min(1, oDist[i] / maxD);
+      }
+    }
+  }
+
+  // Serializa de forma compacta apenas os caracteres visíveis: [x, y, organId, distByte(0..255)]
+  const cells = [];
+  for (let y = 0; y < H; y++) {
+    const line = art.lines[y];
+    const rowOff = y * W;
+    for (let x = 0; x < W; x++) {
+      const idx = rowOff + x;
+      if (!isInk[idx]) continue;
+      const orgId = label[idx] >= 0 ? label[idx] : 0;
+      const dByte = Math.round(growthDist[idx] * 255);
+      cells.push(x, y, orgId, dByte, line.charCodeAt(x));
+    }
+  }
+
+  return { organs, cells };
+}
+
+// ============================================================================
+// Gera a página HTML/Canvas com crescimento orgânico flor por flor + brisa
+// ============================================================================
+function buildHtml(art, seg) {
+  const payload = JSON.stringify({
+    lines: art.lines,
+    width: art.width,
+    height: art.height,
+    organs: seg.organs,
+    cells: seg.cells,
+  });
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -89,13 +314,12 @@ function buildHtml(art) {
     }
     .hint {
       position: fixed;
-      bottom: 14px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
       font-size: 12px;
       letter-spacing: 0.03em;
-      color: rgba(40, 40, 40, 0.42);
-      transition: opacity 0.6s ease;
+      color: rgba(40, 40, 40, 0.45);
       pointer-events: none;
       white-space: nowrap;
     }
@@ -113,75 +337,48 @@ function buildHtml(art) {
 </head>
 <body>
   <canvas id="scene"></canvas>
-  <div class="hint" id="hint">Lírios ao vento • Scroll ou +/- para zoom • Q ou Esc para sair</div>
+  <div class="hint" id="hint">Lírios ao vento • Scroll ou +/- para zoom • R para rever crescimento • Q ou Esc para sair</div>
   <div class="stopped" id="stopped">Animação encerrada. Pode fechar esta aba.</div>
 
   <script>
-    const ART = ${artJson};
+    const DATA = ${payload};
     const canvas = document.getElementById('scene');
     const ctx = canvas.getContext('2d');
     const stoppedEl = document.getElementById('stopped');
 
-    // Estágios de florescimento (flor por flor, em ordem natural da base até o topo)
-    // Cada ponto define o centro aproximado (nx, ny), raio de influência e tempo de início (s)
-    const STAGES = [
-      // 1. Caules e folhas inferiores (base do buquê)
-      { cx: 0.44, cy: 0.88, rx: 0.22, ry: 0.16, start: 0.0, dur: 1.5 },
-      { cx: 0.72, cy: 0.89, rx: 0.18, ry: 0.14, start: 0.3, dur: 1.3 },
-      { cx: 0.22, cy: 0.73, rx: 0.22, ry: 0.16, start: 0.5, dur: 1.4 },
-      { cx: 0.46, cy: 0.62, rx: 0.14, ry: 0.16, start: 0.7, dur: 1.3 },
-      // 2. Lírio inferior direito (1ª flor)
-      { cx: 0.74, cy: 0.66, rx: 0.27, ry: 0.17, start: 1.5, dur: 1.8 },
-      // 3. Lírio médio esquerdo (2ª flor)
-      { cx: 0.30, cy: 0.43, rx: 0.29, ry: 0.18, start: 3.1, dur: 1.8 },
-      // 4. Botão médio direito
-      { cx: 0.83, cy: 0.39, rx: 0.16, ry: 0.13, start: 4.6, dur: 1.3 },
-      // 5. Lírio superior direito (3ª flor)
-      { cx: 0.68, cy: 0.19, rx: 0.27, ry: 0.15, start: 5.5, dur: 1.8 },
-      // 6. Botão superior esquerdo
-      { cx: 0.36, cy: 0.13, rx: 0.14, ry: 0.16, start: 6.9, dur: 1.4 },
-    ];
+    const W = DATA.width;
+    const H = DATA.height;
+    const ORGANS = DATA.organs;
+    const INTRO_END = 9.6;
 
-    const INTRO_END = 8.6; // após este tempo, todas as flores já apareceram 100%
+    // Reconstrói lista rápida de células visíveis (100% fiéis ao ascii-art.txt)
+    const raw = DATA.cells;
+    const cellCount = raw.length / 5;
+    const cxArr = new Uint16Array(cellCount);
+    const cyArr = new Uint16Array(cellCount);
+    const cOrgArr = new Uint8Array(cellCount);
+    const cDistArr = new Float32Array(cellCount);
+    const cCharArr = new Array(cellCount);
 
-    function stageTimingFor(nx, ny) {
-      let bestDist = Infinity;
-      let chosen = STAGES[0];
-      for (let i = 0; i < STAGES.length; i++) {
-        const s = STAGES[i];
-        const dx = (nx - s.cx) / s.rx;
-        const dy = (ny - s.cy) / s.ry;
-        const d = Math.sqrt(dx * dx + dy * dy);
-        if (d < bestDist) {
-          bestDist = d;
-          chosen = s;
-        }
-      }
-      // Cada flor desabrocha do seu centro em direção às pontas das pétalas
-      const radialDelay = Math.min(bestDist, 1.35) * 0.42;
-      return { start: chosen.start + radialDelay, dur: chosen.dur * 0.78 };
+    for (let i = 0, p = 0; i < cellCount; i++, p += 5) {
+      cxArr[i] = raw[p];
+      cyArr[i] = raw[p + 1];
+      cOrgArr[i] = raw[p + 2];
+      cDistArr[i] = raw[p + 3] / 255;
+      cCharArr[i] = String.fromCharCode(raw[p + 4]);
     }
 
-    // Pré-indexa cada linha (modo rápido após entrada) e blocos de 8 caracteres (flor por flor na entrada)
-    const CHUNK = 8;
-    const rows = ART.lines.map((text, y) => {
-      const ny = ART.height > 1 ? y / (ART.height - 1) : 0;
-      const flex = Math.pow(1 - ny, 1.45);
-      const chunks = [];
-      for (let x = 0; x < text.length; x += CHUNK) {
-        const seg = text.slice(x, x + CHUNK);
-        if (seg.trim().length === 0) continue;
-        const nx = ART.width > 1 ? (x + seg.length * 0.5) / (ART.width - 1) : 0;
-        const timing = stageTimingFor(nx, ny);
-        chunks.push({ x, seg, start: timing.start, dur: timing.dur });
-      }
-      return { y, ny, text, flex, chunks };
+    // Linhas completas para o loop ultra-leve após todas as flores crescerem
+    const rows = DATA.lines.map((text, y) => {
+      const ny = H > 1 ? y / (H - 1) : 0;
+      return { y, ny, text, flex: Math.pow(1 - ny, 1.45) };
     });
 
     let fontSize = 8;
     let charW = 5;
     let lineH = 8;
     let totalW = 0;
+    let totalH = 0;
     let originX = 0;
     let originY = 0;
     let userZoom = 1.0;
@@ -202,6 +399,14 @@ function buildHtml(art) {
       return t * t * (3 - 2 * t);
     }
 
+    // Curva orgânica de abertura/crescimento com leve expansão elástica nas pétalas
+    function easeOutBack(x) {
+      const c1 = 1.35;
+      const c3 = c1 + 1;
+      const u = x - 1;
+      return 1 + c3 * u * u * u + c1 * u * u;
+    }
+
     function fontSpec(size) {
       return '600 ' + size + 'px "Consolas", "Cascadia Mono", "Courier New", monospace';
     }
@@ -217,7 +422,6 @@ function buildHtml(art) {
       canvas.style.height = vh + 'px';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Mede proporção exata da fonte monoespaçada para preencher melhor a tela com caracteres nítidos
       const testSize = 20;
       ctx.font = fontSpec(testSize);
       const ratioW = ctx.measureText('M').width / testSize;
@@ -228,17 +432,17 @@ function buildHtml(art) {
       const availW = Math.max(100, vw - padX * 2);
       const availH = Math.max(100, vh - padY * 2);
 
-      const sizeByW = availW / (ART.width * ratioW);
-      const sizeByH = availH / (ART.height * ratioH);
-      const baseSize = Math.max(1.8, Math.min(sizeByW, sizeByH));
+      const sizeByW = availW / (W * ratioW);
+      const sizeByH = availH / (H * ratioH);
+      const baseSize = Math.max(2.0, Math.min(sizeByW, sizeByH));
       fontSize = baseSize * userZoom;
 
       ctx.font = fontSpec(fontSize);
       charW = ctx.measureText('M').width;
       lineH = fontSize * ratioH;
 
-      totalW = ART.width * charW;
-      const totalH = ART.height * lineH;
+      totalW = W * charW;
+      totalH = H * lineH;
       originX = (vw - totalW) / 2 + panX;
       originY = (vh - totalH) / 2 + panY;
     }
@@ -267,13 +471,16 @@ function buildHtml(art) {
 
     resize();
 
-    const startTime = performance.now();
+    let startTime = performance.now();
+    const rowDx = new Float32Array(H);
+    const rowDy = new Float32Array(H);
+    const rowShimmer = new Float32Array(H);
 
     function draw(now) {
       if (!running) return;
 
       const t = (now - startTime) / 1000;
-      const breezeStrength = smoothstep(0.3, 2.5, t);
+      const breezeStrength = smoothstep(0.4, 2.8, t);
       const introActive = t < INTRO_END;
 
       const vw = window.innerWidth;
@@ -286,39 +493,62 @@ function buildHtml(art) {
       ctx.textBaseline = 'top';
       ctx.fillStyle = '#141414';
 
-      // Amplitude da brisa proporcional à largura total da arte
       const breezeAmp = Math.max(2, totalW * 0.012);
 
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-
-        // Onda orgânica de brisa: base firme, pétalas superiores balançando suavemente
+      // Pré-calcula a brisa suave por linha
+      for (let y = 0; y < H; y++) {
+        const r = rows[y];
         const primary = Math.sin(t * 1.05 + r.ny * 3.1);
         const secondary = 0.42 * Math.sin(t * 0.62 - r.ny * 1.9 + 1.3);
         const gust = 0.72 + 0.28 * Math.sin(t * 0.34);
-        const dx = (primary + secondary) * gust * r.flex * breezeAmp * breezeStrength;
-        const dy = Math.sin(t * 0.85 + r.ny * 2.2) * lineH * 0.18 * r.flex * breezeStrength;
-        const shimmer = 1 - 0.07 * (0.5 + 0.5 * Math.sin(t * 1.2 + r.ny * 3.0)) * breezeStrength;
+        rowDx[y] = (primary + secondary) * gust * r.flex * breezeAmp * breezeStrength;
+        rowDy[y] = Math.sin(t * 0.85 + r.ny * 2.2) * lineH * 0.18 * r.flex * breezeStrength;
+        rowShimmer[y] = 1 - 0.07 * (0.5 + 0.5 * Math.sin(t * 1.2 + r.ny * 3.0)) * breezeStrength;
+      }
 
-        if (!introActive) {
-          ctx.globalAlpha = clamp(shimmer, 0, 1);
-          ctx.fillText(r.text, originX + dx, originY + r.y * lineH + dy);
-        } else {
-          const chunks = r.chunks;
-          for (let j = 0; j < chunks.length; j++) {
-            const c = chunks[j];
-            const reveal = smoothstep(c.start, c.start + c.dur, t);
-            if (reveal <= 0.005) continue;
+      if (!introActive) {
+        // Modo contínuo otimizado (60 FPS infinitos após todas as flores crescerem)
+        for (let y = 0; y < H; y++) {
+          ctx.globalAlpha = clamp(rowShimmer[y], 0, 1);
+          ctx.fillText(rows[y].text, originX + rowDx[y], originY + y * lineH + rowDy[y]);
+        }
+      } else {
+        // Crescimento real flor por flor: cada flor se expande a partir do próprio cálice
+        const orgProg = new Float32Array(ORGANS.length);
+        const orgAxPx = new Float32Array(ORGANS.length);
+        const orgAyPx = new Float32Array(ORGANS.length);
 
-            const introDriftX = (1 - reveal) * breezeAmp * 0.8;
-            const introDriftY = (1 - reveal) * lineH * 1.4;
-            ctx.globalAlpha = clamp(reveal * shimmer, 0, 1);
-            ctx.fillText(
-              c.seg,
-              originX + c.x * charW + dx - introDriftX,
-              originY + r.y * lineH + dy + introDriftY
-            );
-          }
+        for (let k = 0; k < ORGANS.length; k++) {
+          const o = ORGANS[k];
+          orgProg[k] = clamp((t - o.start) / o.dur, 0, 1);
+          const ayRow = clamp(Math.round(o.ay * (H - 1)), 0, H - 1);
+          orgAxPx[k] = originX + o.ax * totalW + rowDx[ayRow];
+          orgAyPx[k] = originY + o.ay * totalH + rowDy[ayRow];
+        }
+
+        for (let i = 0; i < cellCount; i++) {
+          const k = cOrgArr[i];
+          const p = orgProg[k];
+          if (p <= 0.001) continue;
+
+          const d = cDistArr[i];
+          // A frente de crescimento avança do cálice (d=0) até as pontas das pétalas (d=1)
+          const localP = smoothstep(d * 0.68, d * 0.68 + 0.32, p);
+          if (localP <= 0.005) continue;
+
+          const x = cxArr[i];
+          const y = cyArr[i];
+          const targetX = originX + x * charW + rowDx[y];
+          const targetY = originY + y * lineH + rowDy[y];
+
+          // Expansão física a partir da base/cálice (dá sensação real de crescimento/desabrochar)
+          const grow = 0.42 + 0.58 * easeOutBack(localP);
+          const drawX = orgAxPx[k] + (targetX - orgAxPx[k]) * grow;
+          const drawY = orgAyPx[k] + (targetY - orgAyPx[k]) * grow;
+
+          const alpha = smoothstep(0, 0.38, localP) * rowShimmer[y];
+          ctx.globalAlpha = clamp(alpha, 0, 1);
+          ctx.fillText(cCharArr[i], drawX, drawY);
         }
       }
 
@@ -342,6 +572,8 @@ function buildHtml(art) {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' || e.key === 'q' || e.key === 'Q') {
         exitApp(true);
+      } else if (e.key === 'r' || e.key === 'R') {
+        startTime = performance.now();
       } else if (e.key === '+' || e.key === '=') {
         userZoom = clamp(userZoom * 1.15, 0.75, 4.0);
         resize();
@@ -383,7 +615,8 @@ function openBrowser(url) {
 }
 
 const art = loadTrimmedArt(ART_FILE);
-const html = buildHtml(art);
+const seg = segmentBouquet(art);
+const html = buildHtml(art, seg);
 const noOpen = process.argv.includes('--no-open');
 let shutdownTimer = null;
 
