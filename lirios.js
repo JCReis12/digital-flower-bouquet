@@ -302,7 +302,7 @@ function buildHtml(art, seg) {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #f8f8f7;
+      background: #161616;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -319,25 +319,25 @@ function buildHtml(art, seg) {
       transform: translateX(-50%);
       font-size: 12px;
       letter-spacing: 0.03em;
-      color: rgba(40, 40, 40, 0.45);
+      color: rgba(232, 232, 230, 0.42);
       pointer-events: none;
       white-space: nowrap;
     }
     .stopped {
       position: fixed;
       inset: 0;
-      background: rgba(248, 248, 247, 0.92);
+      background: rgba(22, 22, 22, 0.92);
       display: none;
       align-items: center;
       justify-content: center;
       font-size: 15px;
-      color: #444;
+      color: #dedede;
     }
   </style>
 </head>
 <body>
   <canvas id="scene"></canvas>
-  <div class="hint" id="hint">Lírios ao vento • Scroll ou +/- para zoom • R para rever crescimento • Q ou Esc para sair</div>
+  <div class="hint" id="hint">Lírios ao vento • Scroll ou +/- zoom • R rever • T tema • Q ou Esc sair</div>
   <div class="stopped" id="stopped">Animação encerrada. Pode fechar esta aba.</div>
 
   <script>
@@ -387,8 +387,17 @@ function buildHtml(art, seg) {
     let dragging = false;
     let dragStartX = 0;
     let dragStartY = 0;
+    let darkTheme = true;
     let running = true;
     let rafId = null;
+    const hintEl = document.getElementById('hint');
+
+    function applyThemeStyles() {
+      document.body.style.background = darkTheme ? '#161616' : '#f8f8f7';
+      hintEl.style.color = darkTheme ? 'rgba(232, 232, 230, 0.42)' : 'rgba(40, 40, 40, 0.45)';
+      stoppedEl.style.background = darkTheme ? 'rgba(22, 22, 22, 0.92)' : 'rgba(248, 248, 247, 0.92)';
+      stoppedEl.style.color = darkTheme ? '#dedede' : '#444';
+    }
 
     function clamp(v, lo, hi) {
       return v < lo ? lo : v > hi ? hi : v;
@@ -486,12 +495,12 @@ function buildHtml(art, seg) {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
 
-      ctx.fillStyle = '#f8f8f7';
+      ctx.fillStyle = darkTheme ? '#161616' : '#f8f8f7';
       ctx.fillRect(0, 0, vw, vh);
 
       ctx.font = fontSpec(fontSize);
       ctx.textBaseline = 'top';
-      ctx.fillStyle = '#141414';
+      ctx.fillStyle = darkTheme ? '#e4e4e2' : '#141414';
 
       const breezeAmp = Math.max(2, totalW * 0.012);
 
@@ -574,6 +583,9 @@ function buildHtml(art, seg) {
         exitApp(true);
       } else if (e.key === 'r' || e.key === 'R') {
         startTime = performance.now();
+      } else if (e.key === 't' || e.key === 'T') {
+        darkTheme = !darkTheme;
+        applyThemeStyles();
       } else if (e.key === '+' || e.key === '=') {
         userZoom = clamp(userZoom * 1.15, 0.75, 4.0);
         resize();
