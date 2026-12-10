@@ -122,26 +122,18 @@ function buildHtml(art) {
     const ctx = canvas.getContext('2d');
     const stoppedEl = document.getElementById('stopped');
 
-    // Pré-indexa apenas os caracteres visíveis (100% fiéis ao ascii-art.txt)
-    const cells = [];
-    for (let y = 0; y < ART.height; y++) {
-      const line = ART.lines[y];
+    // Pré-indexa cada linha (100% fiel ao ascii-art.txt; desenhar por linha mantém 60 FPS mesmo com 400+ colunas)
+    const rows = ART.lines.map((text, y) => {
       const ny = ART.height > 1 ? y / (ART.height - 1) : 0;
-      for (let x = 0; x < ART.width; x++) {
-        const ch = line[x];
-        if (ch && ch !== ' ') {
-          const nx = ART.width > 1 ? x / (ART.width - 1) : 0;
-          const distCenter = Math.abs(nx - 0.5) * 2;
-          // Atraso suave para desabrochar da base para o topo e do centro para as pétalas
-          const delay = (1 - ny) * 0.55 + distCenter * 0.20;
-          cells.push({ x, y, nx, ny, ch, delay });
-        }
-      }
-    }
+      const delay = (1 - ny) * 0.65;
+      const flex = Math.pow(1 - ny, 1.45);
+      return { y, ny, text, delay, flex };
+    });
 
     let fontSize = 8;
     let charW = 5;
     let lineH = 8;
+    let totalW = 0;
     let originX = 0;
     let originY = 0;
     let running = true;
@@ -173,20 +165,20 @@ function buildHtml(art) {
       const ratioW = ctx.measureText('M').width / testSize;
       const ratioH = 1.05;
 
-      const padX = Math.max(36, vw * 0.08);
-      const padY = Math.max(44, vh * 0.07);
+      const padX = Math.max(24, vw * 0.06);
+      const padY = Math.max(36, vh * 0.06);
       const availW = Math.max(100, vw - padX * 2);
       const availH = Math.max(100, vh - padY * 2);
 
       const sizeByW = availW / (ART.width * ratioW);
       const sizeByH = availH / (ART.height * ratioH);
-      fontSize = Math.max(4, Math.min(sizeByW, sizeByH));
+      fontSize = Math.max(1.5, Math.min(sizeByW, sizeByH));
 
       ctx.font = fontSize + 'px "Consolas", "Cascadia Mono", "Courier New", monospace';
       charW = ctx.measureText('M').width;
       lineH = fontSize * ratioH;
 
-      const totalW = ART.width * charW;
+      totalW = ART.width * charW;
       const totalH = ART.height * lineH;
       originX = (vw - totalW) / 2;
       originY = (vh - totalH) / 2;
@@ -215,42 +207,33 @@ function buildHtml(art) {
       ctx.textBaseline = 'top';
       ctx.fillStyle = '#202020';
 
-      // Pré-calcula o balanço orgânico da brisa por linha (base firme, pétalas suaves)
-      const rowDx = new Float32Array(ART.height);
-      const breezeAmp = charW * 1.45;
+      // Amplitude da brisa proporcional à largura total da arte (independe da resolução do .txt)
+      const breezeAmp = Math.max(2, totalW * 0.012);
 
-      for (let y = 0; y < ART.height; y++) {
-        const ny = ART.height > 1 ? y / (ART.height - 1) : 0;
-        const flex = Math.pow(1 - ny, 1.45);
-        const primary = Math.sin(t * 1.05 + ny * 3.1);
-        const secondary = 0.42 * Math.sin(t * 0.62 - ny * 1.9 + 1.3);
-        const gust = 0.72 + 0.28 * Math.sin(t * 0.34);
-        rowDx[y] = (primary + secondary) * gust * flex * breezeAmp * breezeStrength;
-      }
-
-      for (let i = 0; i < cells.length; i++) {
-        const c = cells[i];
-        const reveal = smoothstep(c.delay, c.delay + 0.35, introGlobal * 1.10);
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const reveal = smoothstep(r.delay, r.delay + 0.35, introGlobal * 1.05);
         if (reveal <= 0.005) continue;
 
-        const flex = Math.pow(1 - c.ny, 1.45);
+        // Onda orgânica de brisa: base firme, pétalas superiores balançando suavemente
+        const primary = Math.sin(t * 1.05 + r.ny * 3.1);
+        const secondary = 0.42 * Math.sin(t * 0.62 - r.ny * 1.9 + 1.3);
+        const gust = 0.72 + 0.28 * Math.sin(t * 0.34);
+        const dx = (primary + secondary) * gust * r.flex * breezeAmp * breezeStrength;
+        const dy = Math.sin(t * 0.85 + r.ny * 2.2) * lineH * 0.18 * r.flex * breezeStrength;
 
-        // Micro-ondulação sub-pixel (sempre < 0.2 caractere, nunca sobrepõe vizinhos)
-        const rippleX = Math.sin(t * 1.4 + c.nx * 3.8 + c.ny * 2.2) * charW * 0.16 * flex * breezeStrength;
-        const rippleY = Math.sin(t * 0.9 + c.nx * 2.6 + c.ny * 1.6) * lineH * 0.14 * flex * breezeStrength;
+        // Assentamento suave durante a transição de entrada
+        const introDriftX = (1 - reveal) * breezeAmp * 0.9;
+        const introDriftY = (1 - reveal) * lineH * 1.2;
 
-        // Leve assentamento durante a transição de entrada
-        const introDriftX = (1 - reveal) * charW * 1.2;
-        const introDriftY = (1 - reveal) * lineH * 0.6;
-
-        // Suave variação de luz/opacidade simulando a brisa nas pétalas
-        const shimmer = 1 - 0.08 * (0.5 + 0.5 * Math.sin(t * 1.2 - c.nx * 3.5 + c.ny * 2.0)) * breezeStrength;
+        // Leve variação de luz/opacidade simulando a brisa percorrendo as pétalas
+        const shimmer = 1 - 0.07 * (0.5 + 0.5 * Math.sin(t * 1.2 + r.ny * 3.0)) * breezeStrength;
 
         ctx.globalAlpha = clamp(reveal * shimmer, 0, 1);
         ctx.fillText(
-          c.ch,
-          originX + c.x * charW + rowDx[c.y] + rippleX - introDriftX,
-          originY + c.y * lineH + rippleY + introDriftY
+          r.text,
+          originX + dx - introDriftX,
+          originY + r.y * lineH + dy + introDriftY
         );
       }
 
