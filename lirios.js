@@ -7,12 +7,20 @@ const path = require('path');
 const { exec } = require('child_process');
 
 const DEFAULT_ART_FILE = path.join(__dirname, 'ascii-art (400c).txt');
+const ART_266_FILE = path.join(__dirname, 'ascii-art (266c).txt');
+const ART_400_FILE = path.join(__dirname, 'ascii-art (400c).txt');
 const IMG_FILE = path.join(__dirname, 'img', 'flor_sem_fundo.png');
 
 function resolveArtFile(argv) {
   const fileIdx = argv.indexOf('--file');
   if (fileIdx !== -1 && argv[fileIdx + 1]) {
     return path.resolve(argv[fileIdx + 1]);
+  }
+  if (argv.includes('--266') || argv.includes('--266c')) {
+    return ART_266_FILE;
+  }
+  if (argv.includes('--400') || argv.includes('--400c')) {
+    return ART_400_FILE;
   }
   return DEFAULT_ART_FILE;
 }
