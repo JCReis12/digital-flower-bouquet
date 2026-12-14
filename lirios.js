@@ -137,50 +137,95 @@ function segmentBouquet(art) {
     }
   }
 
-  // Órgãos reais do buquê com âncora de crescimento (base/cálice) e sequência temporal
+  // 5 corpos botânicos completos (seguindo exatamente a referência de cada elemento inteiro):
+  // 1º (id 3): Corpo central (raiz -> caule central -> folha inferior esquerda -> haste superior -> flor do topo)
+  // 2º (id 1): Flor inferior direita (haste própria + folha longa inferior direita + flor)
+  // 3º (id 0): Flor média esquerda (haste própria + folha arqueada média esquerda + flor)
+  // 4º (id 2): Broto médio direito (haste curta + folhinhas da base + botão)
+  // 5º (id 4): Broto superior esquerdo (haste curta + folhinhas da base + botão)
+  // Cada corpo tem:
+  //   ax, ay: ponto de início do crescimento (base do caule)
+  //   fx, fy: cálice da flor/botão (de onde as pétalas se abrem sem esticar desde a raiz)
   const organs = [
-    // 0: Caules e folhas da base (crescem de baixo para cima)
-    { id: 0, ax: 0.38, ay: 0.95, start: 0.0, dur: 2.1 },
-    // 1: Lírio inferior direito (desabrocha a partir do seu cálice)
-    { id: 1, ax: 0.60, ay: 0.68, start: 1.8, dur: 2.1 },
-    // 2: Lírio médio esquerdo
-    { id: 2, ax: 0.39, ay: 0.51, start: 3.5, dur: 2.1 },
-    // 3: Botão médio direito
-    { id: 3, ax: 0.69, ay: 0.45, start: 5.2, dur: 1.4 },
-    // 4: Lírio superior direito
-    { id: 4, ax: 0.60, ay: 0.25, start: 6.1, dur: 2.1 },
-    // 5: Botão superior esquerdo
-    { id: 5, ax: 0.41, ay: 0.24, start: 7.8, dur: 1.5 },
+    { id: 0, ax: 0.40, ay: 0.66, fx: 0.35, fy: 0.47, start: 4.6, dur: 2.6 },
+    { id: 1, ax: 0.44, ay: 0.88, fx: 0.64, fy: 0.68, start: 2.3, dur: 2.6 },
+    { id: 2, ax: 0.65, ay: 0.48, fx: 0.71, fy: 0.43, start: 6.8, dur: 1.7 },
+    { id: 3, ax: 0.37, ay: 0.96, fx: 0.60, fy: 0.25, start: 0.0, dur: 3.4 },
+    { id: 4, ax: 0.41, ay: 0.28, fx: 0.38, fy: 0.21, start: 8.2, dur: 1.8 },
   ];
 
-  // Sementes dentro do núcleo real de cada órgão botânico
+  // Sementes posicionadas em cada pétala, folha e caule real de cada um dos 5 corpos
   const seeds = [
-    // 0: caules e folhas inferiores
-    { id: 0, nx: 0.37, ny: 0.92 },
-    { id: 0, nx: 0.39, ny: 0.78 },
-    { id: 0, nx: 0.21, ny: 0.65 },
-    { id: 0, nx: 0.25, ny: 0.75 },
-    { id: 0, nx: 0.68, ny: 0.89 },
-    { id: 0, nx: 0.45, ny: 0.56 },
-    // 1: lírio inferior direito
-    { id: 1, nx: 0.74, ny: 0.65 },
-    { id: 1, nx: 0.63, ny: 0.66 },
-    { id: 1, nx: 0.86, ny: 0.67 },
-    // 2: lírio médio esquerdo
-    { id: 2, nx: 0.30, ny: 0.42 },
-    { id: 2, nx: 0.16, ny: 0.43 },
-    { id: 2, nx: 0.42, ny: 0.42 },
-    // 3: botão médio direito
-    { id: 3, nx: 0.80, ny: 0.38 },
-    { id: 3, nx: 0.73, ny: 0.43 },
-    // 4: lírio superior direito
-    { id: 4, nx: 0.68, ny: 0.18 },
-    { id: 4, nx: 0.58, ny: 0.20 },
-    { id: 4, nx: 0.80, ny: 0.21 },
-    // 5: botão superior esquerdo
-    { id: 5, nx: 0.36, ny: 0.11 },
-    { id: 5, nx: 0.39, ny: 0.19 },
+    // 3 (1º): Corpo central — raiz, caule central, folha inferior esquerda e flor do topo
+    { id: 3, nx: 0.37, ny: 0.92 }, // raiz / base do caule central
+    { id: 3, nx: 0.39, ny: 0.80 }, // caule central inferior
+    { id: 3, nx: 0.24, ny: 0.76 }, // folha inferior esquerda (pertence ao caule central)
+    { id: 3, nx: 0.16, ny: 0.80 }, // ponta da folha inferior esquerda
+    { id: 3, nx: 0.42, ny: 0.67 }, // caule central médio
+    { id: 3, nx: 0.44, ny: 0.58 }, // saída do caule sob a flor média
+    { id: 3, nx: 0.56, ny: 0.33 }, // haste entrando na flor superior
+    { id: 3, nx: 0.68, ny: 0.18 }, // centro da flor superior
+    { id: 3, nx: 0.58, ny: 0.10 }, // pétala superior esquerda
+    { id: 3, nx: 0.49, ny: 0.14 }, // ponta da pétala superior esquerda
+    { id: 3, nx: 0.47, ny: 0.21 }, // ponta da pétala média esquerda
+    { id: 3, nx: 0.56, ny: 0.24 }, // base esquerda
+    { id: 3, nx: 0.84, ny: 0.22 }, // pétala direita
+    { id: 3, nx: 0.75, ny: 0.30 }, // pétala inferior direita
+
+    // 1 (2º): Flor inferior direita + haste própria + folha longa inferior direita
+    { id: 1, nx: 0.68, ny: 0.89 }, // folha longa inferior direita
+    { id: 1, nx: 0.56, ny: 0.83 }, // haste inferior direita
+    { id: 1, nx: 0.74, ny: 0.66 }, // centro do lírio inferior direito
+    { id: 1, nx: 0.68, ny: 0.53 }, // pétala superior
+    { id: 1, nx: 0.88, ny: 0.58 }, // pétala superior direita
+    { id: 1, nx: 0.90, ny: 0.73 }, // pétala direita
+    { id: 1, nx: 0.65, ny: 0.80 }, // pétala inferior
+    { id: 1, nx: 0.47, ny: 0.68 }, // pétala esquerda
+
+    // 0 (3º): Flor média esquerda + haste própria + folha arqueada média esquerda
+    { id: 0, nx: 0.21, ny: 0.64 }, // folha arqueada média esquerda (sob o lírio médio)
+    { id: 0, nx: 0.13, ny: 0.68 }, // ponta da folha arqueada média esquerda
+    { id: 0, nx: 0.30, ny: 0.42 }, // centro do lírio médio esquerdo
+    { id: 0, nx: 0.14, ny: 0.45 }, // pétala esquerda
+    { id: 0, nx: 0.08, ny: 0.52 }, // ponta da pétala inferior esquerda
+    { id: 0, nx: 0.30, ny: 0.29 }, // pétala superior
+    { id: 0, nx: 0.47, ny: 0.34 }, // pétala superior direita
+    { id: 0, nx: 0.52, ny: 0.44 }, // pétala média direita
+    { id: 0, nx: 0.33, ny: 0.54 }, // pétala inferior
+
+    // 2 (4º): Broto médio direito + haste curta + folhinhas da base
+    { id: 2, nx: 0.80, ny: 0.37 },
+    { id: 2, nx: 0.72, ny: 0.44 },
+
+    // 4 (5º): Broto superior esquerdo + haste curta + folhinhas da base
+    { id: 4, nx: 0.36, ny: 0.08 },
+    { id: 4, nx: 0.37, ny: 0.17 },
+    { id: 4, nx: 0.40, ny: 0.25 },
   ];
+
+  // Máscara anatômica para manter cada um dos 5 corpos no seu território real
+  function allowedForOrgan(orgId, nx, ny) {
+    if (orgId === 4) {
+      return nx <= 0.435 && ny <= 0.30;
+    }
+    if (orgId === 2) {
+      return nx >= 0.62 && ny >= 0.31 && ny <= 0.50;
+    }
+    if (orgId === 3) {
+      // Folha inferior esquerda + raiz/caule central na base, ou haste/flor superior no topo
+      // (o trecho do caule entre 0.35 e 0.57 atrás da flor média é preenchido por underCells)
+      if (ny >= 0.73) return nx <= 0.48;
+      if (ny >= 0.57) return nx >= 0.34 && nx <= 0.48;
+      if (ny > 0.35) return false;
+      return nx >= 0.435;
+    }
+    if (orgId === 0) {
+      // Não invade a folha inferior esquerda (que pertence ao corpo central id 3)
+      if (ny >= 0.74) return false;
+      return true;
+    }
+    return true;
+  }
 
   const dist = new Float64Array(N).fill(1e12);
   const label = new Int8Array(N).fill(-1);
@@ -218,6 +263,7 @@ function segmentBouquet(art) {
       const nx = x + dirs[k][0];
       const ny = y + dirs[k][1];
       if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      if (!allowedForOrgan(lbl, nx / (W - 1), ny / (H - 1))) continue;
       const nIdx = ny * W + nx;
       const weight = isInk[nIdx] ? 1.0 : 10.0;
       const nd = d + dirs[k][2] * weight;
@@ -288,7 +334,38 @@ function segmentBouquet(art) {
     }
   }
 
-  return { organs, cells };
+  // Gera preenchimento contínuo do caule central oculto atrás da flor média esquerda (ny: 0.58 -> 0.33),
+  // mantendo o padrão de caracteres e cor de caule até que a flor da frente nasça e o sobreponha.
+  const underCells = [];
+  const yStart = Math.floor(0.32 * (H - 1));
+  const yEnd = Math.ceil(0.58 * (H - 1));
+  const stemPattern = '=+*#%#*+=';
+  const halfWidth = Math.max(1, Math.round(W * 0.011));
+
+  for (let y = yStart; y <= yEnd; y++) {
+    const ny = y / (H - 1);
+    const tStem = (0.58 - ny) / (0.58 - 0.32); // 0 na saída inferior -> 1 na entrada superior
+    const centerNx = 0.44 + tStem * (0.555 - 0.44) + Math.sin(tStem * Math.PI) * 0.012;
+    const cx = Math.round(centerNx * (W - 1));
+    // Distância de crescimento coerente com o eixo central (entre ~0.35 e ~0.60 do percurso raiz->topo)
+    const dByte = Math.round((0.34 + tStem * 0.24) * 255);
+
+    for (let dx = -halfWidth; dx <= halfWidth; dx++) {
+      const x = cx + dx;
+      if (x < 0 || x >= W) continue;
+      const idx = y * W + x;
+      // Só precisa preencher onde ainda não é o próprio caule visível (id 3)
+      if (isInk[idx] && label[idx] === 3) continue;
+
+      const edgeDist = Math.abs(dx) / Math.max(1, halfWidth);
+      const ch = edgeDist > 0.72
+        ? (y % 2 === 0 ? ':' : '=')
+        : stemPattern[(x + y) % stemPattern.length];
+      underCells.push(x, y, 3, dByte, ch.charCodeAt(0));
+    }
+  }
+
+  return { organs, cells, underCells };
 }
 
 // ============================================================================
@@ -302,6 +379,7 @@ function buildHtml(art, seg, options) {
     height: art.height,
     organs: seg.organs,
     cells: seg.cells,
+    underCells: seg.underCells,
     initialColor: options.useColor,
     hasRefImage: options.hasRefImage,
   });
@@ -370,7 +448,7 @@ function buildHtml(art, seg, options) {
     const W = DATA.width;
     const H = DATA.height;
     const ORGANS = DATA.organs;
-    const INTRO_END = 9.6;
+    const INTRO_END = 10.1;
 
     // Reconstrói lista rápida de células visíveis (100% fiéis ao ascii-art.txt)
     const raw = DATA.cells;
@@ -381,14 +459,34 @@ function buildHtml(art, seg, options) {
     const cDistArr = new Float32Array(cellCount);
     const cCharArr = new Array(cellCount);
     const cColorArr = new Array(cellCount);
+    const fgCellAt = new Int32Array(W * H).fill(-1);
+    const fgAlphaArr = new Float32Array(cellCount);
+
+    // Células de preenchimento contínuo do caule central oculto atrás de pétalas da frente
+    const uRaw = DATA.underCells || [];
+    const underCount = uRaw.length / 5;
+    const uxArr = new Uint16Array(underCount);
+    const uyArr = new Uint16Array(underCount);
+    const uDistArr = new Float32Array(underCount);
+    const uCharArr = new Array(underCount);
+
+    for (let i = 0, p = 0; i < underCount; i++, p += 5) {
+      uxArr[i] = uRaw[p];
+      uyArr[i] = uRaw[p + 1];
+      uDistArr[i] = uRaw[p + 3] / 255;
+      uCharArr[i] = String.fromCharCode(uRaw[p + 4]);
+    }
 
     // Paleta fallback baseada em img/flor_sem_fundo.png (usada antes da imagem carregar ou se ausente)
     function fallbackColorFor(orgId, dist) {
-      if (orgId === 0) {
-        // Caules e folhas verdes
-        return dist < 0.5 ? 'rgb(106,148,74)' : 'rgb(138,176,96)';
+      if (orgId === 3 && dist < 0.64) {
+        // Caule central (1º a crescer)
+        return dist < 0.30 ? 'rgb(96,138,68)' : 'rgb(126,166,88)';
       }
-      if (orgId === 3 || orgId === 5) {
+      if (orgId === 0 && dist < 0.45) {
+        return dist < 0.25 ? 'rgb(106,148,74)' : 'rgb(138,176,96)';
+      }
+      if (orgId === 2 || orgId === 4) {
         // Botões rosa-esverdeados
         return dist < 0.4 ? 'rgb(164,176,112)' : 'rgb(236,162,174)';
       }
@@ -405,6 +503,7 @@ function buildHtml(art, seg, options) {
       cDistArr[i] = raw[p + 3] / 255;
       cCharArr[i] = String.fromCharCode(raw[p + 4]);
       cColorArr[i] = fallbackColorFor(cOrgArr[i], cDistArr[i]);
+      fgCellAt[cyArr[i] * W + cxArr[i]] = i;
     }
 
     // Linhas completas para o modo monocromático otimizado
@@ -758,6 +857,8 @@ function buildHtml(art, seg, options) {
         const orgProg = new Float32Array(ORGANS.length);
         const orgAxPx = new Float32Array(ORGANS.length);
         const orgAyPx = new Float32Array(ORGANS.length);
+        const orgFxPx = new Float32Array(ORGANS.length);
+        const orgFyPx = new Float32Array(ORGANS.length);
 
         for (let k = 0; k < ORGANS.length; k++) {
           const o = ORGANS[k];
@@ -765,27 +866,80 @@ function buildHtml(art, seg, options) {
           const ayRow = clamp(Math.round(o.ay * (H - 1)), 0, H - 1);
           orgAxPx[k] = originX + o.ax * totalW + rowDx[ayRow];
           orgAyPx[k] = originY + o.ay * totalH + rowDy[ayRow];
+          const fyRow = clamp(Math.round(o.fy * (H - 1)), 0, H - 1);
+          orgFxPx[k] = originX + o.fx * totalW + rowDx[fyRow];
+          orgFyPx[k] = originY + o.fy * totalH + rowDy[fyRow];
         }
 
-        if (!colorMode) ctx.fillStyle = monoColor;
-
+        // 1) Calcula o alpha atual das células da frente para controlar a sobreposição
         for (let i = 0; i < cellCount; i++) {
           const k = cOrgArr[i];
           const p = orgProg[k];
-          if (p <= 0.001) continue;
-
+          if (p <= 0.001) {
+            fgAlphaArr[i] = 0;
+            continue;
+          }
           const d = cDistArr[i];
           const localP = smoothstep(d * 0.68, d * 0.68 + 0.32, p);
+          fgAlphaArr[i] = localP <= 0.005 ? 0 : localP;
+        }
+
+        // 2) Desenha o caule central oculto atrás da flor média esquerda enquanto ela ainda não nasceu
+        const stemProg = orgProg[3];
+        const midLilyFade = 1 - smoothstep(0.15, 0.75, orgProg[0]);
+        if (stemProg > 0.001 && midLilyFade > 0.01) {
+          ctx.fillStyle = colorMode ? 'rgb(112,154,78)' : monoColor;
+          for (let i = 0; i < underCount; i++) {
+            const d = uDistArr[i];
+            const localP = smoothstep(d * 0.68, d * 0.68 + 0.32, stemProg);
+            if (localP <= 0.005) continue;
+
+            const x = uxArr[i];
+            const y = uyArr[i];
+            const fgIdx = fgCellAt[y * W + x];
+            const fgCover = fgIdx >= 0 ? smoothstep(0, 0.38, fgAlphaArr[fgIdx]) : 0;
+            const alpha = smoothstep(0, 0.38, localP) * (1 - fgCover) * midLilyFade * rowShimmer[y];
+            if (alpha <= 0.01) continue;
+
+            const targetX = originX + x * charW + rowDx[y];
+            const targetY = originY + y * lineH + rowDy[y];
+            // Caule cresce suavemente para cima (sem esticar desde a base distante)
+            const rise = (1 - easeOutBack(localP)) * lineH * 4.0;
+            const drawX = targetX;
+            const drawY = targetY + rise;
+
+            ctx.globalAlpha = clamp(alpha, 0, 1);
+            ctx.fillText(uCharArr[i], drawX, drawY);
+          }
+        }
+
+        // 3) Desenha os 5 corpos reais: caules sobem suavemente e pétalas se abrem a partir do próprio cálice
+        if (!colorMode) ctx.fillStyle = monoColor;
+
+        for (let i = 0; i < cellCount; i++) {
+          const localP = fgAlphaArr[i];
           if (localP <= 0.005) continue;
 
+          const k = cOrgArr[i];
           const x = cxArr[i];
           const y = cyArr[i];
           const targetX = originX + x * charW + rowDx[y];
           const targetY = originY + y * lineH + rowDy[y];
 
-          const grow = 0.42 + 0.58 * easeOutBack(localP);
-          const drawX = orgAxPx[k] + (targetX - orgAxPx[k]) * grow;
-          const drawY = orgAyPx[k] + (targetY - orgAyPx[k]) * grow;
+          const isPetalRegion = (k === 3 && y < H * 0.35) || (k !== 3 && cDistArr[i] > 0.25);
+          let drawX, drawY;
+          if (isPetalRegion) {
+            // Pétalas/botão desabrocham radialmente a partir do próprio cálice
+            const grow = 0.56 + 0.44 * easeOutBack(localP);
+            drawX = orgFxPx[k] + (targetX - orgFxPx[k]) * grow;
+            drawY = orgFyPx[k] + (targetY - orgFyPx[k]) * grow;
+          } else {
+            // Caule e folhas brotam suavemente de baixo para cima a partir da sua base
+            const rise = (1 - easeOutBack(localP)) * lineH * 4.5;
+            const spread = 0.78 + 0.22 * easeOutBack(localP);
+            drawX = orgAxPx[k] + (targetX - orgAxPx[k]) * spread;
+            drawY = targetY + rise;
+          }
 
           const alpha = smoothstep(0, 0.38, localP) * rowShimmer[y];
           ctx.globalAlpha = clamp(alpha, 0, 1);
