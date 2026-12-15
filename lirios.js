@@ -463,17 +463,18 @@ kdz6tyW9BdnTm96SmN7C6C2M3rL42wkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoAv+AQ2P
 `;
 
 // Linha do tempo (segundos) — um elemento por vez, com leve sobreposição natural
-//   start     : quando o caule/folhas começam a subir
-//   stemDur   : tempo que a "onda" de crescimento leva para percorrer caule+folhas
-//   bloomStart: quando as pétalas começam a abrir
-//   bloomDur  : tempo da onda de abertura (da garganta até a ponta das pétalas)
+//   1º: planta central (caule + folhas da base) -> flor do topo (desabrocha no topo do caule)
+//   2º: flor inferior direita
+//   3º: flor da esquerda
+//   4º: broto da direita
+//   5º: broto do topo
 const ORGANS = [
-  { name: 'planta central',        start: 0.0,  stemDur: 4.0, bloomStart: 0,    bloomDur: 0   },
-  { name: 'flor inferior direita', start: 3.4,  stemDur: 1.5, bloomStart: 4.4,  bloomDur: 2.6 },
-  { name: 'flor da esquerda',      start: 6.6,  stemDur: 1.8, bloomStart: 7.8,  bloomDur: 2.8 },
-  { name: 'broto da direita',      start: 9.8,  stemDur: 1.3, bloomStart: 10.6, bloomDur: 1.7 },
-  { name: 'flor do topo',          start: 11.4, stemDur: 0.9, bloomStart: 11.9, bloomDur: 2.8 },
-  { name: 'broto do topo',         start: 13.4, stemDur: 1.9, bloomStart: 14.5, bloomDur: 1.9 },
+  { name: 'planta central',        start: 0.0,  stemDur: 3.6, bloomStart: 0,    bloomDur: 0   },
+  { name: 'flor inferior direita', start: 5.8,  stemDur: 1.5, bloomStart: 6.8,  bloomDur: 2.5 },
+  { name: 'flor da esquerda',      start: 8.8,  stemDur: 1.7, bloomStart: 9.9,  bloomDur: 2.6 },
+  { name: 'broto da direita',      start: 11.9, stemDur: 1.3, bloomStart: 12.7, bloomDur: 1.7 },
+  { name: 'flor do topo',          start: 3.0,  stemDur: 0.8, bloomStart: 3.4,  bloomDur: 2.6 },
+  { name: 'broto do topo',         start: 13.9, stemDur: 1.8, bloomStart: 14.9, bloomDur: 1.9 },
 ];
 
 // ============================================================================
@@ -576,6 +577,29 @@ function classifyArt(art) {
     }
   }
 
+  // Eixo suave do caule central (ny: 0.73 -> 0.30) para eliminar degraus e rebarbas
+  function centralStemNx(ny) {
+    const t = Math.max(0, Math.min(1, (0.73 - ny) / (0.73 - 0.30)));
+    return 0.428 + t * (0.568 - 0.428);
+  }
+
+  // Reatribui pequenas rebarbas laterais fora da silhueta suave do caule central (ny: 0.36..0.70)
+  // ao elemento vizinho para que o caule nasça liso e reto sem perder nenhum caractere no quadro final
+  for (let y = 0; y < H; y++) {
+    const ny = H > 1 ? y / (H - 1) : 0;
+    if (ny < 0.36 || ny > 0.70) continue;
+    const cNx = centralStemNx(ny);
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      if (!isInk[idx] || org[idx] !== 0) continue;
+      const nx = W > 1 ? x / (W - 1) : 0;
+      if (Math.abs(nx - cNx) > 0.015) {
+        if (ny >= 0.56) org[idx] = 1;
+        else org[idx] = nx < cNx ? 2 : 3;
+      }
+    }
+  }
+
   // índice de células visíveis
   const cellId = new Int32Array(N).fill(-1);
   const cells = [];
@@ -590,18 +614,66 @@ function classifyArt(art) {
   }
 
   // ---- células-fantasma ---------------------------------------------------
+  const ghostSeen = new Uint8Array(N);
   const ghostRaw = []; // [x, y, owner, ug, occluder]
   for (let y = 0; y < H; y++) {
+    const ny = H > 1 ? y / (H - 1) : 0;
     for (let x = 0; x < W; x++) {
       const idx = y * W + x;
       const ri = rasterIdx[idx];
       const v = seg.pk[ri];
       const owner = ((v >> 4) & 7) - 1;
       if (owner < 0) continue;
+      // Substituímos os fantasmas irregulares da haste central (owner=0, ny 0.29..0.72) pela curva suave abaixo
+      if (owner === 0 && ny >= 0.29 && ny <= 0.72) continue;
       if (isInk[idx] && org[idx] === owner) continue;
       const occ = (v & 7) - 1;
       if (occ === owner) continue;
+      ghostSeen[idx] = 1;
       ghostRaw.push(x, y, owner, seg.gu[ri], occ);
+    }
+  }
+
+  // 1) Caule central fantasma contínuo, reto e sem rebarbas (ny: 0.73 -> 0.29)
+  const stemY0 = Math.floor(0.29 * (H - 1));
+  const stemY1 = Math.ceil(0.73 * (H - 1));
+  for (let y = stemY0; y <= stemY1; y++) {
+    const ny = H > 1 ? y / (H - 1) : 0;
+    const t = Math.max(0, Math.min(1, (0.73 - ny) / (0.73 - 0.29)));
+    const cx = centralStemNx(ny) * (W - 1);
+    const halfW = Math.max(1.2, W * (0.0115 - t * 0.0022));
+    const ug = Math.round((0.36 + t * 0.62) * 255);
+    const x0 = Math.max(0, Math.floor(cx - halfW));
+    const x1 = Math.min(W - 1, Math.ceil(cx + halfW));
+    for (let x = x0; x <= x1; x++) {
+      const idx = y * W + x;
+      if (ghostSeen[idx]) continue;
+      if (isInk[idx] && org[idx] === 0) continue;
+      const occ = isInk[idx] ? org[idx] : (ny >= 0.58 ? 1 : 2);
+      if (occ === 0) continue;
+      ghostSeen[idx] = 1;
+      ghostRaw.push(x, y, 0, ug, occ);
+    }
+  }
+
+  // 2) Fecha o arco superior da folha direita da base ("mordida" sob a pétala inferior da flor 1)
+  const leafX0 = Math.floor(0.55 * (W - 1));
+  const leafX1 = Math.ceil(0.70 * (W - 1));
+  for (let x = leafX0; x <= leafX1; x++) {
+    const nx = W > 1 ? x / (W - 1) : 0;
+    const s = (nx - 0.55) / (0.70 - 0.55); // 0..1 ao longo da curva superior da folha
+    // Arco natural ligando (0.55, 0.822) -> topo suave (0.62, 0.818) -> (0.70, 0.865)
+    const topNy = 0.822 - Math.sin(s * Math.PI) * 0.014 + s * s * 0.043;
+    const botNy = 0.878 + s * 0.018;
+    const y0 = Math.max(0, Math.floor(topNy * (H - 1)));
+    const y1 = Math.min(H - 1, Math.ceil(botNy * (H - 1)));
+    const ug = Math.round((0.46 + s * 0.24) * 255);
+    for (let y = y0; y <= y1; y++) {
+      const idx = y * W + x;
+      if (ghostSeen[idx]) continue;
+      if (isInk[idx] && org[idx] === 0) continue;
+      ghostSeen[idx] = 1;
+      ghostRaw.push(x, y, 0, ug, 1);
     }
   }
 
