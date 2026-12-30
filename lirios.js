@@ -798,7 +798,7 @@ function buildHtml(art, scene, options) {
 </head>
 <body>
   <canvas id="scene"></canvas>
-  <div class="hint" id="hint">Lírios ao vento • Scroll ou +/- zoom • R rever • C cores • T tema • Q ou Esc sair</div>
+  <div class="hint" id="hint">Escultura 3D ASCII • Arraste para girar 360° • Scroll/pinça zoom • 0 ou duplo clique reseta • R rever • C cores • T tema • Q/Esc sair</div>
   <div class="stopped" id="stopped">Animação encerrada. Pode fechar esta aba.</div>
 
   <script>
@@ -892,25 +892,46 @@ function buildHtml(art, scene, options) {
     }
     refreshGhostColors();
 
-    // ---------------------------------------------------------------- estado / layout
-    const rows = DATA.lines.map((text, y) => {
-      const ny = H > 1 ? y / (H - 1) : 0;
-      return { y, ny, text, flex: Math.pow(1 - ny, 1.45) };
-    });
-
+    // ---------------------------------------------------------------- estado / layout 3D
     let fontSize = 8, charW = 5, lineH = 8, totalW = 0, totalH = 0, originX = 0, originY = 0;
     const DEFAULT_ZOOM = 0.75;
     let userZoom = DEFAULT_ZOOM, panX = 0, panY = 0;
-    let dragging = false, dragStartX = 0, dragStartY = 0;
+    let yaw = 0, pitch = 0, velYaw = 0, velPitch = 0;
+    let resettingView = false;
+    let dragging = false, dragMode = 'rotate', lastPtrX = 0, lastPtrY = 0;
+    let pinchDist = 0;
+    let lastInteractionTime = -1e9;
     let darkTheme = true;
     let colorMode = DATA.initialColor;
     let running = true;
     let rafId = null;
     const settled = new Uint8Array(NORG);
 
-    // buffer offscreen com tudo que já terminou de crescer (mantém 60 FPS)
+    // buffer offscreen com a projeção 3D em ASCII (evita re-projetar quando parado)
     const buf = document.createElement('canvas');
     const bctx = buf.getContext('2d');
+    let bufValid = false;
+    let lastProjKey = '';
+
+    // Arrays 3D (preenchidos em buildGeometry3D após calcular proporção da fonte)
+    let ptCount = 0;
+    let pX, pY, pZ, pNx, pNy, pNz;
+    let pOrg, pPart, pT0, pEnd, pChar, pR, pG, pB, pIsBack;
+    // Mapeamento de célula original -> ponto frontal para manter oclusão de fantasmas
+    const cellToPt = new Int32Array(cellCount);
+    // Fantasmas 3D (caules atrás de pétalas durante o crescimento)
+    let gZ, gNx, gNy, gNz, gR, gG, gB;
+
+    // Z-buffer de grade ASCII na tela
+    let gridCols = 1, gridRows = 1;
+    let zBuf = new Float32Array(1);
+    let zPt = new Int32Array(1);
+    let zShade = new Float32Array(1);
+    let zAlpha = new Float32Array(1);
+    let zIsGhost = new Uint8Array(1);
+    let zDrawX = new Float32Array(1);
+    let zDrawY = new Float32Array(1);
+    const usedCells = [];
 
     // partículas delicadas no fundo
     const MOTE_PALETTE = ['246,231,236', '236,158,184', '234,210,154', '158,194,136'];
@@ -982,28 +1003,199 @@ function buildHtml(art, scene, options) {
       stoppedEl.style.color = darkTheme ? '#dedede' : '#444';
     }
 
-    // ---------------------------------------------------------------- buffer dos elementos já prontos
-    function paintOrganToBuffer(k) {
-      const list = orgCells[k];
-      const mono = monoColor();
-      let last = '';
-      for (let n = 0; n < list.length; n++) {
-        const i = list[n];
-        const c = colorMode ? cColor[i] : mono;
-        if (c !== last) { bctx.fillStyle = c; last = c; }
-        bctx.fillText(cChar[i], cxArr[i] * charW, cyArr[i] * lineH);
-      }
+    function parseRgb(str) {
+      const m = /rgb\((\d+),(\d+),(\d+)\)/.exec(str);
+      return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : [220, 180, 195];
     }
 
-    function rebuildBuffer() {
-      const dpr = window.devicePixelRatio || 1;
-      buf.width = Math.max(1, Math.ceil(totalW * dpr));
-      buf.height = Math.max(1, Math.ceil(totalH * dpr));
-      bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      bctx.clearRect(0, 0, totalW, totalH);
-      bctx.font = fontSpec(fontSize);
-      bctx.textBaseline = 'top';
-      for (let k = 0; k < NORG; k++) if (settled[k]) paintOrganToBuffer(k);
+    // ---------------------------------------------------------------- construção da escultura 3D em ASCII
+    let ratioW = 0.55;
+    const ratioH = 0.96;
+
+    function buildGeometry3D() {
+      const testSize = 20;
+      ctx.font = fontSpec(testSize);
+      ratioW = ctx.measureText('M').width / testSize;
+      const aspect = (W * ratioW) / (H * ratioH);
+
+      // 1) Calcula largura por linha de cada órgão cilíndrico (caules e botões)
+      const cylMin = new Int16Array(NORG * H).fill(W);
+      const cylMax = new Int16Array(NORG * H).fill(-1);
+      const isCylCell = new Uint8Array(cellCount);
+
+      for (let i = 0; i < cellCount; i++) {
+        const k = cOrg[i], part = cPart[i], x = cxArr[i], y = cyArr[i];
+        const nx = W > 1 ? x / (W - 1) : 0;
+        const ny = H > 1 ? y / (H - 1) : 0;
+        let cyl = false;
+        if (k === 3 || k === 5) {
+          cyl = true; // botões fechados e seus pedúnculos
+        } else if (part === 0) {
+          if (k === 0) {
+            const stemNx = 0.365 + (1 - ny) * 0.20;
+            if (Math.abs(nx - stemNx) < 0.042 && ny > 0.28) cyl = true;
+          } else {
+            // hastes curtas ligadas aos cálices
+            if (cU[i] < 0.38) cyl = true;
+          }
+        }
+        if (cyl) {
+          isCylCell[i] = 1;
+          const slot = k * H + y;
+          if (x < cylMin[slot]) cylMin[slot] = x;
+          if (x > cylMax[slot]) cylMax[slot] = x;
+        }
+      }
+
+      // Profundidade base (eixo Z) e orientação de cada órgão
+      const Z_ORGAN = [0.0, 0.095, 0.082, -0.045, -0.020, -0.075];
+      const TILT_X  = [0.0, 0.18, -0.20, 0.12, 0.10, -0.08];
+      const TILT_Y  = [0.0, 0.08, -0.05, -0.10, -0.16, -0.12];
+
+      // 2 pontos por célula visível (superfície frontal + superfície traseira para rotação 360°)
+      const maxPts = cellCount * 2;
+      pX = new Float32Array(maxPts);
+      pY = new Float32Array(maxPts);
+      pZ = new Float32Array(maxPts);
+      pNx = new Float32Array(maxPts);
+      pNy = new Float32Array(maxPts);
+      pNz = new Float32Array(maxPts);
+      pOrg = new Uint8Array(maxPts);
+      pPart = new Uint8Array(maxPts);
+      pT0 = new Float32Array(maxPts);
+      pEnd = new Float32Array(maxPts);
+      pChar = new Array(maxPts);
+      pR = new Uint8Array(maxPts);
+      pG = new Uint8Array(maxPts);
+      pB = new Uint8Array(maxPts);
+      pIsBack = new Uint8Array(maxPts);
+
+      let ptr = 0;
+
+      for (let i = 0; i < cellCount; i++) {
+        const k = cOrg[i], part = cPart[i], u = cU[i];
+        const x = cxArr[i], y = cyArr[i];
+        const nx = W > 1 ? x / (W - 1) : 0;
+        const ny = H > 1 ? y / (H - 1) : 0;
+        const X = (nx - 0.5) * aspect;
+        const Y = ny - 0.5;
+        const o = ORG[k];
+        const axX = (o.ax - 0.5) * aspect;
+        const axY = o.ay - 0.5;
+        const dx = X - axX;
+        const dy = Y - axY;
+        const [r, g, b] = parseRgb(cColor[i]);
+        const end = cT0[i] + (part ? RISE_BLOOM : RISE_STEM);
+
+        let zf = Z_ORGAN[k], zb = zf - 0.014;
+        let nxf = 0, nyf = 0, nzf = 1;
+        let nxb = 0, nyb = 0, nzb = -1;
+
+        if (isCylCell[i]) {
+          // Cilindro 3D real para caules e botões fechados
+          const slot = k * H + y;
+          const x0 = cylMin[slot], x1 = cylMax[slot];
+          const mid = (x0 + x1) * 0.5;
+          const halfSpan = Math.max(1.5, (x1 - x0) * 0.5);
+          const t = clamp((x - mid) / halfSpan, -1, 1);
+          const rad3D = Math.max(0.010, (halfSpan / Math.max(1, W - 1)) * aspect);
+          const arc = Math.sqrt(Math.max(0.04, 1 - t * t));
+
+          zf = Z_ORGAN[k] + rad3D * arc;
+          zb = Z_ORGAN[k] - rad3D * arc;
+          nxf = t * 0.85; nyf = TILT_Y[k] * 0.3; nzf = arc;
+          nxb = t * 0.85; nyb = TILT_Y[k] * 0.3; nzb = -arc;
+        } else if (part === 1) {
+          // Trombeta 3D das flores de lírio: garganta funda -> pétalas arqueiam para frente -> pontas curvam para trás
+          const bell = Math.sin(Math.min(1, u / 0.78) * Math.PI);
+          const tipCurl = Math.max(0, (u - 0.68) / 0.32);
+          const zCup = -0.052 * (1 - u) + 0.095 * bell - 0.032 * tipCurl;
+          const tiltShift = dx * TILT_X[k] * 0.35 + dy * TILT_Y[k] * 0.35;
+          zf = Z_ORGAN[k] + zCup + tiltShift;
+          zb = zf - 0.015;
+
+          const invLen = 1 / Math.max(0.02, Math.sqrt(dx * dx + dy * dy));
+          const flare = (u < 0.55 ? 0.45 : 0.25);
+          nxf = dx * invLen * flare + TILT_X[k];
+          nyf = dy * invLen * flare + TILT_Y[k];
+          nzf = 0.88;
+          const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
+          nxf /= nLen; nyf /= nLen; nzf /= nLen;
+          nxb = -nxf; nyb = -nyf; nzb = -nzf;
+        } else {
+          // Folhas arqueadas em 3D (curvam para frente no meio e para trás nas pontas)
+          const arch = Math.sin(u * Math.PI) * 0.075 - Math.max(0, u - 0.75) * 0.08;
+          const ridge = Math.sin((ny * 18) % Math.PI) * 0.008;
+          zf = Z_ORGAN[k] + arch + ridge;
+          zb = zf - 0.012;
+          const side = X < 0 ? -0.25 : 0.25;
+          nxf = side; nyf = -0.22 + u * 0.45; nzf = 0.90;
+          const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
+          nxf /= nLen; nyf /= nLen; nzf /= nLen;
+          nxb = -nxf; nyb = -nyf; nzb = -nzf;
+        }
+
+        // Ponto frontal (idêntico ao ASCII original em yaw=0, pitch=0)
+        cellToPt[i] = ptr;
+        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zf;
+        pNx[ptr] = nxf; pNy[ptr] = nyf; pNz[ptr] = nzf;
+        pOrg[ptr] = k; pPart[ptr] = part; pT0[ptr] = cT0[i]; pEnd[ptr] = end;
+        pChar[ptr] = cChar[i]; pR[ptr] = r; pG[ptr] = g; pB[ptr] = b;
+        pIsBack[ptr] = 0;
+        ptr++;
+
+        // Ponto traseiro (forma o verso das pétalas, folhas e cilindros em 360°)
+        pX[ptr] = X - nxf * 0.004; pY[ptr] = Y - nyf * 0.004; pZ[ptr] = zb;
+        pNx[ptr] = nxb; pNy[ptr] = nyb; pNz[ptr] = nzb;
+        pOrg[ptr] = k; pPart[ptr] = part; pT0[ptr] = cT0[i]; pEnd[ptr] = end;
+        pChar[ptr] = cChar[i];
+        // Verso das pétalas é levemente mais suave/pálido como na natureza
+        pR[ptr] = part === 1 ? Math.min(255, Math.round(r * 0.88 + 18)) : Math.round(r * 0.88);
+        pG[ptr] = part === 1 ? Math.min(255, Math.round(g * 0.88 + 14)) : Math.round(g * 0.88);
+        pB[ptr] = part === 1 ? Math.min(255, Math.round(b * 0.88 + 16)) : Math.round(b * 0.88);
+        pIsBack[ptr] = 1;
+        ptr++;
+      }
+
+      ptCount = ptr;
+
+      // Geometria 3D para células-fantasma (atrás das pétalas frontais)
+      gZ = new Float32Array(ghostCount);
+      gNx = new Float32Array(ghostCount);
+      gNy = new Float32Array(ghostCount);
+      gNz = new Float32Array(ghostCount);
+      gR = new Uint8Array(ghostCount);
+      gG = new Uint8Array(ghostCount);
+      gB = new Uint8Array(ghostCount);
+
+      for (let j = 0; j < ghostCount; j++) {
+        const k = gOwn[j];
+        gZ[j] = Z_ORGAN[k];
+        gNx[j] = 0; gNy[j] = 0; gNz[j] = 1;
+        const [gr, gg, gb] = parseRgb(gColor[j]);
+        gR[j] = gr; gG[j] = gg; gB[j] = gb;
+      }
+      bufValid = false;
+    }
+
+    function updatePointColors() {
+      for (let i = 0; i < cellCount; i++) {
+        const idx = cellToPt[i];
+        const [r, g, b] = parseRgb(cColor[i]);
+        pR[idx] = r; pG[idx] = g; pB[idx] = b;
+        const bIdx = idx + 1;
+        if (bIdx < ptCount && pIsBack[bIdx]) {
+          const part = pPart[bIdx];
+          pR[bIdx] = part === 1 ? Math.min(255, Math.round(r * 0.88 + 18)) : Math.round(r * 0.88);
+          pG[bIdx] = part === 1 ? Math.min(255, Math.round(g * 0.88 + 14)) : Math.round(g * 0.88);
+          pB[bIdx] = part === 1 ? Math.min(255, Math.round(b * 0.88 + 16)) : Math.round(b * 0.88);
+        }
+      }
+      for (let j = 0; j < ghostCount; j++) {
+        const [gr, gg, gb] = parseRgb(gColor[j]);
+        gR[j] = gr; gG[j] = gg; gB[j] = gb;
+      }
+      bufValid = false;
     }
 
     // ---------------------------------------------------------------- cores reais da imagem
@@ -1070,7 +1262,22 @@ function buildHtml(art, scene, options) {
         }
       }
       refreshGhostColors();
-      rebuildBuffer();
+      updatePointColors();
+    }
+
+    function ensureGrid(vw, vh) {
+      gridCols = Math.max(16, Math.ceil(vw / Math.max(1, charW)) + 2);
+      gridRows = Math.max(16, Math.ceil(vh / Math.max(1, lineH)) + 2);
+      const len = gridCols * gridRows;
+      if (zBuf.length !== len) {
+        zBuf = new Float32Array(len);
+        zPt = new Int32Array(len);
+        zShade = new Float32Array(len);
+        zAlpha = new Float32Array(len);
+        zIsGhost = new Uint8Array(len);
+        zDrawX = new Float32Array(len);
+        zDrawY = new Float32Array(len);
+      }
     }
 
     function resize() {
@@ -1083,10 +1290,13 @@ function buildHtml(art, scene, options) {
       canvas.style.height = vh + 'px';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      buf.width = Math.max(1, Math.floor(vw * dpr));
+      buf.height = Math.max(1, Math.floor(vh * dpr));
+      bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
       const testSize = 20;
       ctx.font = fontSpec(testSize);
-      const ratioW = ctx.measureText('M').width / testSize;
-      const ratioH = 0.96;
+      ratioW = ctx.measureText('M').width / testSize;
       const padX = Math.max(10, vw * 0.015);
       const padY = Math.max(24, vh * 0.02);
       const availW = Math.max(100, vw - padX * 2);
@@ -1101,27 +1311,106 @@ function buildHtml(art, scene, options) {
       totalH = H * lineH;
       originX = (vw - totalW) / 2 + panX;
       originY = (vh - totalH) / 2 + panY;
-      rebuildBuffer();
+
+      ensureGrid(vw, vh);
+      bufValid = false;
+    }
+
+    // ---------------------------------------------------------------- interação 360° (mouse + toque)
+    function markInteracted() {
+      lastInteractionTime = performance.now();
+      resettingView = false;
     }
 
     window.addEventListener('resize', resize);
     window.addEventListener('wheel', (e) => {
       e.preventDefault();
-      userZoom = clamp(userZoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), 0.5, 4.0);
-      if (userZoom <= DEFAULT_ZOOM + 0.02) { panX = 0; panY = 0; }
+      markInteracted();
+      userZoom = clamp(userZoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), 0.45, 4.0);
+      if (userZoom <= DEFAULT_ZOOM + 0.02 && !e.shiftKey) { panX = 0; panY = 0; }
       resize();
     }, { passive: false });
+
     canvas.addEventListener('mousedown', (e) => {
-      dragging = true; dragStartX = e.clientX - panX; dragStartY = e.clientY - panY;
+      markInteracted();
+      dragging = true;
+      dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'rotate';
+      lastPtrX = e.clientX;
+      lastPtrY = e.clientY;
+      velYaw = 0; velPitch = 0;
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('dblclick', () => {
+      markInteracted();
+      resettingView = true;
+      velYaw = 0; velPitch = 0;
     });
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
-      panX = e.clientX - dragStartX; panY = e.clientY - dragStartY;
-      resize();
+      const dx = e.clientX - lastPtrX;
+      const dy = e.clientY - lastPtrY;
+      lastPtrX = e.clientX;
+      lastPtrY = e.clientY;
+      markInteracted();
+      if (dragMode === 'pan') {
+        panX += dx; panY += dy;
+        resize();
+      } else {
+        const sens = 0.0075;
+        yaw += dx * sens;
+        pitch = clamp(pitch - dy * sens, -1.32, 1.32);
+        velYaw = dx * sens * 0.45;
+        velPitch = -dy * sens * 0.45;
+      }
     });
     window.addEventListener('mouseup', () => { dragging = false; });
 
+    // Suporte a gestos de toque (1 dedo = girar 360°, 2 dedos = pinça zoom)
+    canvas.addEventListener('touchstart', (e) => {
+      markInteracted();
+      velYaw = 0; velPitch = 0;
+      if (e.touches.length === 1) {
+        dragging = true;
+        dragMode = 'rotate';
+        lastPtrX = e.touches[0].clientX;
+        lastPtrY = e.touches[0].clientY;
+      } else if (e.touches.length === 2) {
+        dragging = false;
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchDist = Math.hypot(dx, dy);
+      }
+    }, { passive: true });
+
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      markInteracted();
+      if (e.touches.length === 1 && dragging) {
+        const x = e.touches[0].clientX;
+        const y = e.touches[0].clientY;
+        const dx = x - lastPtrX;
+        const dy = y - lastPtrY;
+        lastPtrX = x; lastPtrY = y;
+        const sens = 0.009;
+        yaw += dx * sens;
+        pitch = clamp(pitch - dy * sens, -1.32, 1.32);
+        velYaw = dx * sens * 0.45;
+        velPitch = -dy * sens * 0.45;
+      } else if (e.touches.length === 2 && pinchDist > 0) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const newDist = Math.hypot(dx, dy);
+        const factor = newDist / pinchDist;
+        pinchDist = newDist;
+        userZoom = clamp(userZoom * factor, 0.45, 4.0);
+        resize();
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', () => { dragging = false; pinchDist = 0; });
+
     resize();
+    buildGeometry3D();
 
     if (DATA.hasRefImage) {
       const refImg = new Image();
@@ -1130,17 +1419,217 @@ function buildHtml(art, scene, options) {
     }
 
     let startTime = performance.now();
-    const anchorPx = new Float32Array(NORG * 2);
+    let lastFrameTime = startTime;
+    const anchor3D = new Float32Array(NORG * 3);
 
     function restart() {
       settled.fill(0);
       startTime = performance.now();
-      rebuildBuffer();
+      bufValid = false;
+    }
+
+    // ---------------------------------------------------------------- projeção 3D -> Z-buffer ASCII
+    function renderSculpture3D(targetCtx, vw, vh, t, pending) {
+      const aspect = (W * ratioW) / (H * ratioH);
+      const centerX = originX + totalW * 0.5;
+      const centerY = originY + totalH * 0.5;
+      const camDist = 3.4;
+
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+      // Direção da luz principal 3D (superior-esquerda-frontal)
+      const lx = -0.38, ly = -0.48, lz = 0.79;
+
+      // Limpa Z-buffer apenas nos índices usados no frame anterior
+      for (let u = 0; u < usedCells.length; u++) {
+        const idx = usedCells[u];
+        zBuf[idx] = -1e9;
+        zPt[idx] = -1;
+      }
+      if (usedCells.length === 0) {
+        zBuf.fill(-1e9);
+        zPt.fill(-1);
+      }
+      usedCells.length = 0;
+
+      // Âncoras 3D (garganta/base) rotacionadas para a abertura das pétalas durante a entrada
+      if (pending > 0) {
+        const Z_ORGAN = [0.0, 0.095, 0.082, -0.045, -0.020, -0.075];
+        for (let k = 0; k < NORG; k++) {
+          const o = ORG[k];
+          anchor3D[k * 3]     = (o.ax - 0.5) * aspect;
+          anchor3D[k * 3 + 1] = o.ay - 0.5;
+          anchor3D[k * 3 + 2] = Z_ORGAN[k];
+        }
+      }
+
+      const introActive = pending > 0;
+      const invCharW = 1 / Math.max(0.5, charW);
+      const invLineH = 1 / Math.max(0.5, lineH);
+      const gridOriginX = centerX - (gridCols * 0.5) * charW;
+      const gridOriginY = centerY - (gridRows * 0.5) * lineH;
+
+      // Projeta todos os pontos 3D (frente + verso) no Z-buffer da grade ASCII
+      for (let i = 0; i < ptCount; i++) {
+        let px = pX[i], py = pY[i], pz = pZ[i];
+        let alpha = 1;
+
+        if (introActive) {
+          const k = pOrg[i];
+          if (!settled[k]) {
+            const p = (t - pT0[i]) / (pPart[i] ? RISE_BLOOM : RISE_STEM);
+            if (p <= 0.004) continue;
+            const prog = p >= 1 ? 1 : p;
+            if (pPart[i]) {
+              const s = 0.3 + 0.7 * easeOutBack(prog);
+              const ax = anchor3D[k * 3], ay = anchor3D[k * 3 + 1], az = anchor3D[k * 3 + 2];
+              px = ax + (px - ax) * s;
+              py = ay + (py - ay) * s;
+              pz = az + (pz - az) * s;
+              alpha = smoothstep(0, 0.65, prog);
+            } else {
+              py += (1 - easeOutCubic(prog)) * (3.5 / H);
+              alpha = smoothstep(0, 0.4, prog);
+            }
+          }
+        }
+
+        // Rotação 3D (yaw em Y, pitch em X)
+        const x1 = px * cy + pz * sy;
+        const z1 = -px * sy + pz * cy;
+        const y2 = py * cp - z1 * sp;
+        const z2 = py * sp + z1 * cp;
+
+        const persp = camDist / (camDist - z2);
+        const sx = centerX + x1 * persp * totalH;
+        const syPos = centerY + y2 * persp * totalH;
+
+        const col = Math.round((sx - gridOriginX) * invCharW);
+        const row = Math.round((syPos - gridOriginY) * invLineH);
+        if (col < 0 || col >= gridCols || row < 0 || row >= gridRows) continue;
+
+        const gIdx = row * gridCols + col;
+        if (z2 <= zBuf[gIdx]) continue;
+
+        // Iluminação 3D (normal rotacionada)
+        const nx1 = pNx[i] * cy + pNz[i] * sy;
+        const nz1 = -pNx[i] * sy + pNz[i] * cy;
+        const ny2 = pNy[i] * cp - nz1 * sp;
+        const nz2 = pNy[i] * sp + nz1 * cp;
+
+        const ndotl = Math.max(0, nx1 * lx + ny2 * ly + nz2 * lz);
+        const rim = Math.pow(1 - Math.abs(nz2), 2.0) * 0.20;
+        const depthCue = clamp(0.90 + z2 * 0.42, 0.72, 1.15);
+        const shade = clamp((0.46 + 0.56 * ndotl + rim) * depthCue, 0.30, 1.22);
+
+        if (zPt[gIdx] === -1) usedCells.push(gIdx);
+        zBuf[gIdx] = z2;
+        zPt[gIdx] = i;
+        zShade[gIdx] = shade;
+        zAlpha[gIdx] = alpha;
+        zIsGhost[gIdx] = 0;
+        zDrawX[gIdx] = gridOriginX + col * charW;
+        zDrawY[gIdx] = gridOriginY + row * lineH;
+      }
+
+      // Fantasmas 3D durante a introdução (caules atrás de pétalas ainda não abertas)
+      if (introActive) {
+        for (let j = 0; j < ghostCount; j++) {
+          const p = clamp((t - gT0[j]) / RISE_STEM, 0, 1);
+          if (p <= 0.004) continue;
+          const occ = gOcc[j];
+          if (occ >= 0 && settled[occ]) continue;
+          const cid = gCover[j];
+          let cover = 0;
+          if (cid >= 0) {
+            const fp = clamp((t - cT0[cid]) / (cPart[cid] ? RISE_BLOOM : RISE_STEM), 0, 1);
+            cover = smoothstep(0, 0.45, fp);
+          }
+          if (cover >= 0.995) continue;
+
+          const alpha = smoothstep(0, 0.4, p) * (1 - cover);
+          if (alpha <= 0.01) continue;
+
+          const gx3 = ((gx[j] / (W - 1)) - 0.5) * aspect;
+          const gy3 = (gy[j] / (H - 1)) - 0.5 + (1 - easeOutCubic(p)) * (3.5 / H);
+          const gz3 = gZ[j];
+
+          const x1 = gx3 * cy + gz3 * sy;
+          const z1 = -gx3 * sy + gz3 * cy;
+          const y2 = gy3 * cp - z1 * sp;
+          const z2 = gy3 * sp + z1 * cp;
+
+          const persp = camDist / (camDist - z2);
+          const sx = centerX + x1 * persp * totalH;
+          const syPos = centerY + y2 * persp * totalH;
+          const col = Math.round((sx - gridOriginX) * invCharW);
+          const row = Math.round((syPos - gridOriginY) * invLineH);
+          if (col < 0 || col >= gridCols || row < 0 || row >= gridRows) continue;
+
+          const gIdx = row * gridCols + col;
+          if (z2 <= zBuf[gIdx]) continue;
+
+          if (zPt[gIdx] === -1) usedCells.push(gIdx);
+          zBuf[gIdx] = z2;
+          zPt[gIdx] = j;
+          zShade[gIdx] = 0.92;
+          zAlpha[gIdx] = alpha;
+          zIsGhost[gIdx] = 1;
+          zDrawX[gIdx] = gridOriginX + col * charW;
+          zDrawY[gIdx] = gridOriginY + row * lineH;
+        }
+      }
+
+      targetCtx.clearRect(0, 0, vw, vh);
+      targetCtx.font = fontSpec(fontSize);
+      targetCtx.textBaseline = 'top';
+
+      let lastFill = '';
+      let lastAlpha = -1;
+
+      for (let u = 0; u < usedCells.length; u++) {
+        const gIdx = usedCells[u];
+        const id = zPt[gIdx];
+        if (id < 0) continue;
+        const shade = zShade[gIdx];
+        const alpha = zAlpha[gIdx];
+        const isG = zIsGhost[gIdx];
+        const ch = isG ? gChar[id] : pChar[id];
+
+        let r, g, b;
+        if (colorMode) {
+          r = isG ? gR[id] : pR[id];
+          g = isG ? gG[id] : pG[id];
+          b = isG ? gB[id] : pB[id];
+          // Quantiza em passos de 4 para agrupar mudanças de fillStyle sem perder suavidade
+          r = (Math.min(255, Math.round(r * shade)) >> 2) << 2;
+          g = (Math.min(255, Math.round(g * shade)) >> 2) << 2;
+          b = (Math.min(255, Math.round(b * shade)) >> 2) << 2;
+        } else {
+          const baseV = darkTheme ? 228 : 24;
+          const v = darkTheme
+            ? Math.min(255, Math.round(baseV * clamp(shade, 0.35, 1.12)))
+            : Math.max(10, Math.round(baseV + (1.1 - shade) * 85));
+          const q = (v >> 2) << 2;
+          r = q; g = q; b = q;
+        }
+
+        const fill = 'rgb(' + r + ',' + g + ',' + b + ')';
+        if (fill !== lastFill) { targetCtx.fillStyle = fill; lastFill = fill; }
+        const qAlpha = Math.round(alpha * 25) / 25;
+        if (qAlpha !== lastAlpha) { targetCtx.globalAlpha = qAlpha; lastAlpha = qAlpha; }
+        targetCtx.fillText(ch, zDrawX[gIdx], zDrawY[gIdx]);
+      }
+      targetCtx.globalAlpha = 1;
     }
 
     // ---------------------------------------------------------------- loop principal
     function draw(now) {
       if (!running) return;
+
+      const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+      lastFrameTime = now;
 
       const real = (now - startTime) / 1000;
       const t = Math.max(0, real * SPEED - START_DELAY);
@@ -1149,108 +1638,66 @@ function buildHtml(art, scene, options) {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
 
+      // Verifica se os elementos terminaram a transição de entrada
+      let pending = 0;
+      for (let k = 0; k < NORG; k++) {
+        if (!settled[k]) {
+          if (t >= orgEnd[k]) settled[k] = 1;
+          else pending++;
+        }
+      }
+
+      // Retorno suave à posição inicial (tecla 0 ou duplo clique)
+      if (resettingView) {
+        const wrapYaw = ((yaw % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+        yaw = wrapYaw * (1 - Math.min(1, dt * 7));
+        pitch *= (1 - Math.min(1, dt * 7));
+        panX *= (1 - Math.min(1, dt * 7));
+        panY *= (1 - Math.min(1, dt * 7));
+        const dz = DEFAULT_ZOOM - userZoom;
+        if (Math.abs(dz) > 0.002) {
+          userZoom += dz * Math.min(1, dt * 7);
+          resize();
+        } else {
+          userZoom = DEFAULT_ZOOM;
+        }
+        if (Math.abs(yaw) < 0.002 && Math.abs(pitch) < 0.002 && Math.abs(dz) <= 0.002 && Math.abs(panX) < 0.5 && Math.abs(panY) < 0.5) {
+          yaw = 0; pitch = 0; panX = 0; panY = 0; userZoom = DEFAULT_ZOOM;
+          resettingView = false;
+          resize();
+        }
+      } else if (!dragging) {
+        // Inércia suave após soltar o mouse/toque
+        if (Math.abs(velYaw) > 0.0001 || Math.abs(velPitch) > 0.0001) {
+          yaw += velYaw;
+          pitch = clamp(pitch + velPitch, -1.32, 1.32);
+          const damp = Math.pow(0.92, dt * 60);
+          velYaw *= damp;
+          velPitch *= damp;
+        } else if (pending === 0 && (now - lastInteractionTime) > 3500) {
+          // Rotação automática extremamente lenta quando não há interação
+          const ramp = smoothstep(3500, 6000, now - lastInteractionTime);
+          yaw += 0.075 * dt * ramp;
+        }
+      }
+
       ctx.globalAlpha = 1;
       ctx.fillStyle = darkTheme ? '#161616' : '#f8f8f7';
       ctx.fillRect(0, 0, vw, vh);
 
       drawWindMotes(real, vw, vh, moteFade);
 
-      ctx.font = fontSpec(fontSize);
-      ctx.textBaseline = 'top';
-      const mono = monoColor();
+      const projKey = yaw.toFixed(4) + '|' + pitch.toFixed(4) + '|' + userZoom.toFixed(3) + '|' +
+                      panX.toFixed(1) + '|' + panY.toFixed(1) + '|' + (colorMode ? 1 : 0) + '|' +
+                      (darkTheme ? 1 : 0) + '|' + pending;
 
-      // elementos que terminaram -> viram parte do buffer
-      let pending = 0;
-      for (let k = 0; k < NORG; k++) {
-        if (!settled[k]) {
-          if (t >= orgEnd[k]) {
-            settled[k] = 1;
-            paintOrganToBuffer(k);
-          } else {
-            pending++;
-          }
-        }
+      if (pending > 0 || !bufValid || projKey !== lastProjKey) {
+        renderSculpture3D(bctx, vw, vh, t, pending);
+        lastProjKey = projKey;
+        bufValid = pending === 0;
       }
 
-      // 1) já prontos: desenha o buffer reto e sem distorção de vento
-      if (pending < NORG) {
-        ctx.globalAlpha = 1;
-        ctx.drawImage(buf, 0, 0, buf.width, buf.height, originX, originY, totalW, totalH);
-      }
-
-      if (pending > 0) {
-        // posições (em pixels) onde cada flor/botão começa a abrir
-        for (let k = 0; k < NORG; k++) {
-          const o = ORG[k];
-          anchorPx[k * 2] = originX + o.ax * totalW;
-          anchorPx[k * 2 + 1] = originY + o.ay * totalH;
-        }
-
-        // progresso de cada caractere dos elementos ainda em crescimento
-        for (let i = 0; i < cellCount; i++) {
-          const k = cOrg[i];
-          if (settled[k]) { fgA[i] = 1; continue; }
-          const p = (t - cT0[i]) / (cPart[i] ? RISE_BLOOM : RISE_STEM);
-          fgA[i] = p <= 0 ? 0 : p >= 1 ? 1 : p;
-        }
-
-        // 2) fantasmas: completam caules/folhas que ficam atrás de pétalas ainda não nascidas
-        let last = '';
-        for (let j = 0; j < ghostCount; j++) {
-          const p = clamp((t - gT0[j]) / RISE_STEM, 0, 1);
-          if (p <= 0.004) continue;
-          const occ = gOcc[j];
-          let cover = 0;
-          const cid = gCover[j];
-          if (cid >= 0) cover = smoothstep(0, 0.45, fgA[cid]);
-          else if (occ >= 0 && settled[occ]) cover = 1;
-          if (occ >= 0 && settled[occ]) cover = 1;
-          if (cover >= 0.995) continue;
-
-          const x = gx[j], y = gy[j];
-          const alpha = smoothstep(0, 0.4, p) * (1 - cover);
-          if (alpha <= 0.01) continue;
-          const rise = (1 - easeOutCubic(p)) * lineH * 3.5;
-          const c = colorMode ? gColor[j] : mono;
-          if (c !== last) { ctx.fillStyle = c; last = c; }
-          ctx.globalAlpha = clamp(alpha, 0, 1);
-          ctx.fillText(gChar[j], originX + x * charW, originY + y * lineH + rise);
-        }
-
-        // 3) caracteres reais da arte, elemento por elemento
-        last = '';
-        for (let k = 0; k < NORG; k++) {
-          if (settled[k]) continue;
-          const list = orgCells[k];
-          const axp = anchorPx[k * 2];
-          const ayp = anchorPx[k * 2 + 1];
-          for (let n = 0; n < list.length; n++) {
-            const i = list[n];
-            const p = fgA[i];
-            if (p <= 0.004) continue;
-            const x = cxArr[i], y = cyArr[i];
-            const tx = originX + x * charW;
-            const ty = originY + y * lineH;
-            let dx, dy;
-            if (cPart[i]) {
-              // pétalas e botões desabrocham a partir da garganta
-              const s = 0.3 + 0.7 * easeOutBack(p);
-              dx = axp + (tx - axp) * s;
-              dy = ayp + (ty - ayp) * s;
-            } else {
-              // caules e folhas sobem suavemente de baixo para cima
-              dx = tx;
-              dy = ty + (1 - easeOutCubic(p)) * lineH * 3.5;
-            }
-            ctx.globalAlpha = clamp(smoothstep(0, cPart[i] ? 0.65 : 0.4, p), 0, 1);
-            const c = colorMode ? cColor[i] : mono;
-            if (c !== last) { ctx.fillStyle = c; last = c; }
-            ctx.fillText(cChar[i], dx, dy);
-          }
-        }
-      }
-
-      ctx.globalAlpha = 1;
+      ctx.drawImage(buf, 0, 0, vw, vh);
       rafId = requestAnimationFrame(draw);
     }
 
@@ -1271,24 +1718,40 @@ function buildHtml(art, scene, options) {
       if (e.key === 'Escape' || e.key === 'q' || e.key === 'Q') {
         exitApp(true);
       } else if (e.key === 'r' || e.key === 'R') {
+        markInteracted();
         restart();
       } else if (e.key === 'c' || e.key === 'C') {
         colorMode = !colorMode;
-        rebuildBuffer();
+        bufValid = false;
       } else if (e.key === 't' || e.key === 'T') {
         darkTheme = !darkTheme;
         applyThemeStyles();
-        rebuildBuffer();
+        bufValid = false;
       } else if (e.key === '+' || e.key === '=') {
-        userZoom = clamp(userZoom * 1.15, 0.5, 4.0);
+        markInteracted();
+        userZoom = clamp(userZoom * 1.15, 0.45, 4.0);
         resize();
       } else if (e.key === '-') {
-        userZoom = clamp(userZoom / 1.15, 0.5, 4.0);
+        markInteracted();
+        userZoom = clamp(userZoom / 1.15, 0.45, 4.0);
         if (userZoom <= DEFAULT_ZOOM + 0.02) { panX = 0; panY = 0; }
         resize();
       } else if (e.key === '0') {
-        userZoom = DEFAULT_ZOOM; panX = 0; panY = 0;
-        resize();
+        markInteracted();
+        resettingView = true;
+        velYaw = 0; velPitch = 0;
+      } else if (e.key === 'ArrowLeft') {
+        markInteracted();
+        velYaw = -0.025;
+      } else if (e.key === 'ArrowRight') {
+        markInteracted();
+        velYaw = 0.025;
+      } else if (e.key === 'ArrowUp') {
+        markInteracted();
+        velPitch = -0.02;
+      } else if (e.key === 'ArrowDown') {
+        markInteracted();
+        velPitch = 0.02;
       }
     });
 
