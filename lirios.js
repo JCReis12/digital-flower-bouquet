@@ -1048,12 +1048,12 @@ function buildHtml(art, scene, options) {
       }
 
       // Profundidade base (eixo Z) e orientação de cada órgão (calibrado pelas 4 vistas)
-      const Z_ORGAN = [0.0, 0.055, 0.065, -0.030, 0.022, -0.045];
-      const TILT_X  = [0.0, 0.34, -0.36, 0.14, 0.18, -0.06];
-      const TILT_Y  = [0.0, 0.08, -0.04, -0.10, -0.20, -0.08];
+      const Z_ORGAN = [0.0, 0.068, 0.075, -0.040, 0.012, -0.050];
+      const TILT_X  = [0.0, 0.42, -0.45, 0.14, 0.24, -0.06];
+      const TILT_Y  = [0.0, 0.10, -0.05, -0.10, -0.22, -0.08];
 
-      // 2 pontos por célula visível + fantasmas 3D permanentes (frente+verso) + conexões de caule
-      const maxPts = cellCount * 2 + ghostCount * 2 + 1200;
+      // Estima capacidade máxima dos arrays 3D (células originais + corpos paramétricos volumétricos)
+      const maxPts = cellCount * 2 + ghostCount * 2 + 50000;
       pX = new Float32Array(maxPts);
       pY = new Float32Array(maxPts);
       pZ = new Float32Array(maxPts);
@@ -1069,11 +1069,18 @@ function buildHtml(art, scene, options) {
       pG = new Uint8Array(maxPts);
       pB = new Uint8Array(maxPts);
       pIsBack = new Uint8Array(maxPts);
-      const pIsGhostPerm = new Uint8Array(maxPts);
-      const pGhostIdx = new Int32Array(maxPts).fill(-1);
 
       let ptr = 0;
+      function pushPt(x, y, z, nx, ny, nz, org, part, t0, end, ch, r, g, b, isBack) {
+        if (ptr >= maxPts) return;
+        pX[ptr] = x; pY[ptr] = y; pZ[ptr] = z;
+        pNx[ptr] = nx; pNy[ptr] = ny; pNz[ptr] = nz;
+        pOrg[ptr] = org; pPart[ptr] = part; pT0[ptr] = t0; pEnd[ptr] = end;
+        pChar[ptr] = ch; pR[ptr] = r; pG[ptr] = g; pB[ptr] = b; pIsBack[ptr] = isBack;
+        ptr++;
+      }
 
+      // 1) Células originais do ASCII art (preserva 100% da vista frontal original)
       for (let i = 0; i < cellCount; i++) {
         const k = cOrg[i], part = cPart[i], u = cU[i];
         const x = cxArr[i], y = cyArr[i];
@@ -1088,8 +1095,6 @@ function buildHtml(art, scene, options) {
         const dy = Y - axY;
         const [r, g, b] = parseRgb(cColor[i]);
         const end = cT0[i] + (part ? RISE_BLOOM : RISE_STEM);
-
-        // Detecta estames/pistilos internos (vermelho/marrom escuro no interior das flores abertas)
         const isStamen = (part === 1 && (k === 1 || k === 2 || k === 4) && u < 0.65 && r > g * 1.45 && g < 110 && b < 110);
 
         let zf = Z_ORGAN[k], zb = zf - 0.014;
@@ -1097,49 +1102,45 @@ function buildHtml(art, scene, options) {
         let nxb = 0, nyb = 0, nzb = -1;
 
         if (isCylCell[i]) {
-          // Cilindro 3D real para caules e botões fechados
           const slot = k * H + y;
           const x0 = cylMin[slot], x1 = cylMax[slot];
           const mid = (x0 + x1) * 0.5;
           const halfSpan = Math.max(1.5, (x1 - x0) * 0.5);
           const t = clamp((x - mid) / halfSpan, -1, 1);
-          const rad3D = Math.max(0.011, (halfSpan / Math.max(1, W - 1)) * aspect);
-          const arc = Math.sqrt(Math.max(0.05, 1 - t * t));
+          const rad3D = Math.max(0.013, (halfSpan / Math.max(1, W - 1)) * aspect);
+          const arc = Math.sqrt(Math.max(0.06, 1 - t * t));
 
-          zf = Z_ORGAN[k] + rad3D * arc;
+          zf = Z_ORGAN[k] + rad3D * arc + 0.002;
           zb = Z_ORGAN[k] - rad3D * arc;
           nxf = t * 0.85; nyf = TILT_Y[k] * 0.3; nzf = arc;
           nxb = t * 0.85; nyb = TILT_Y[k] * 0.3; nzb = -arc;
         } else if (part === 1) {
-          // Funil convexo monotônico: cálice no fundo (u=0) -> pétalas abrem para frente -> pontas suaves
-          // Nunca cria cavidade côncava vista por trás!
-          const funnel = Math.pow(u, 0.68) * 0.125;
-          const tipSoft = Math.max(0, (u - 0.80) / 0.20) * 0.014;
-          const tiltShift = dx * TILT_X[k] * 0.32 + dy * TILT_Y[k] * 0.32;
-          zf = Z_ORGAN[k] - 0.035 + funnel - tipSoft + tiltShift + (isStamen ? 0.022 : 0);
-          zb = Z_ORGAN[k] - 0.035 + funnel - tipSoft + tiltShift - 0.012;
+          // Funil profundo 3D (quase tão profundo quanto largo) sem cavidade traseira
+          const funnel = Math.pow(u, 0.65) * 0.175;
+          const tipSoft = Math.max(0, (u - 0.80) / 0.20) * 0.016;
+          const tiltShift = dx * TILT_X[k] * 0.35 + dy * TILT_Y[k] * 0.35;
+          zf = Z_ORGAN[k] - 0.045 + funnel - tipSoft + tiltShift + (isStamen ? 0.028 : 0) + 0.003;
+          zb = Z_ORGAN[k] - 0.045 + funnel - tipSoft + tiltShift - 0.012;
 
           const invLen = 1 / Math.max(0.02, Math.sqrt(dx * dx + dy * dy));
-          const flare = u < 0.45 ? 0.48 : 0.30;
+          const flare = u < 0.45 ? 0.50 : 0.32;
           nxf = dx * invLen * flare + TILT_X[k] * 0.5;
           nyf = dy * invLen * flare + TILT_Y[k] * 0.5;
           nzf = 0.88;
           const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
           nxf /= nLen; nyf /= nLen; nzf /= nLen;
 
-          // Normal traseira aponta radialmente para fora do cone convexo (cálice -> pétalas)
-          nxb = dx * invLen * 0.42 - TILT_X[k] * 0.2;
-          nyb = dy * invLen * 0.42 - TILT_Y[k] * 0.2;
+          nxb = dx * invLen * 0.45 - TILT_X[k] * 0.2;
+          nyb = dy * invLen * 0.45 - TILT_Y[k] * 0.2;
           nzb = -0.88;
           const nbLen = Math.sqrt(nxb * nxb + nyb * nyb + nzb * nzb);
           nxb /= nbLen; nyb /= nbLen; nzb /= nbLen;
         } else {
-          // Folhas arqueadas em 3D (curva suave conectada ao caule)
           const archSign = (k === 0 && nx > 0.42) ? -0.55 : 1.0;
-          const arch = (Math.sin(u * Math.PI) * 0.068 - Math.max(0, u - 0.78) * 0.06) * archSign;
+          const arch = (Math.sin(u * Math.PI) * 0.085 - Math.max(0, u - 0.78) * 0.065) * archSign;
           const ridge = Math.sin((ny * 16) % Math.PI) * 0.006;
-          zf = Z_ORGAN[k] + arch + ridge;
-          zb = zf - 0.011;
+          zf = Z_ORGAN[k] + arch + ridge + 0.002;
+          zb = zf - 0.012;
           const side = X < 0 ? -0.25 : 0.25;
           nxf = side; nyf = -0.22 + u * 0.45; nzf = 0.90;
           const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
@@ -1147,117 +1148,293 @@ function buildHtml(art, scene, options) {
           nxb = -nxf; nyb = -nyf; nzb = -nzf;
         }
 
-        // Ponto frontal
         cellToPt[i] = ptr;
-        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zf;
-        pNx[ptr] = nxf; pNy[ptr] = nyf; pNz[ptr] = nzf;
-        pOrg[ptr] = k; pPart[ptr] = part; pT0[ptr] = cT0[i]; pEnd[ptr] = end;
-        pChar[ptr] = cChar[i]; pR[ptr] = r; pG[ptr] = g; pB[ptr] = b;
-        pIsBack[ptr] = 0;
-        ptr++;
+        pushPt(X, Y, zf, nxf, nyf, nzf, k, part, cT0[i], end, cChar[i], r, g, b, 0);
 
-        // Ponto traseiro (verso das pétalas sem estames atravessando, cálice verde-rosado na base)
-        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zb;
-        pNx[ptr] = nxb; pNy[ptr] = nyb; pNz[ptr] = nzb;
-        pOrg[ptr] = k; pPart[ptr] = part; pT0[ptr] = cT0[i]; pEnd[ptr] = end;
-        pChar[ptr] = isStamen ? '=' : cChar[i];
+        let br = Math.round(r * 0.88), bg = Math.round(g * 0.88), bb = Math.round(b * 0.88);
+        let bCh = isStamen ? '=' : cChar[i];
         if (part === 1 && (k === 1 || k === 2 || k === 4)) {
           if (isStamen) {
-            // Substitui estames no verso pela cor suave do cálice/pétala traseira
             const calyxT = clamp(1 - u / 0.35, 0, 1);
-            pR[ptr] = Math.round(218 * (1 - calyxT) + 158 * calyxT);
-            pG[ptr] = Math.round(138 * (1 - calyxT) + 174 * calyxT);
-            pB[ptr] = Math.round(166 * (1 - calyxT) + 116 * calyxT);
+            br = Math.round(218 * (1 - calyxT) + 158 * calyxT);
+            bg = Math.round(138 * (1 - calyxT) + 174 * calyxT);
+            bb = Math.round(166 * (1 - calyxT) + 116 * calyxT);
           } else if (u < 0.24) {
             const calyxT = 1 - u / 0.24;
-            pR[ptr] = Math.round(r * (1 - calyxT * 0.45) + 148 * calyxT * 0.45);
-            pG[ptr] = Math.round(g * (1 - calyxT * 0.45) + 168 * calyxT * 0.45);
-            pB[ptr] = Math.round(b * (1 - calyxT * 0.45) + 108 * calyxT * 0.45);
+            br = Math.round(r * (1 - calyxT * 0.45) + 148 * calyxT * 0.45);
+            bg = Math.round(g * (1 - calyxT * 0.45) + 168 * calyxT * 0.45);
+            bb = Math.round(b * (1 - calyxT * 0.45) + 108 * calyxT * 0.45);
           } else {
-            pR[ptr] = Math.min(255, Math.round(r * 0.88 + 16));
-            pG[ptr] = Math.min(255, Math.round(g * 0.88 + 12));
-            pB[ptr] = Math.min(255, Math.round(b * 0.88 + 14));
+            br = Math.min(255, Math.round(r * 0.88 + 16));
+            bg = Math.min(255, Math.round(g * 0.88 + 12));
+            bb = Math.min(255, Math.round(b * 0.88 + 14));
           }
-        } else {
-          pR[ptr] = Math.round(r * 0.88);
-          pG[ptr] = Math.round(g * 0.88);
-          pB[ptr] = Math.round(b * 0.88);
         }
-        pIsBack[ptr] = 1;
-        ptr++;
+        pushPt(X, Y, zb, nxb, nyb, nzb, k, part, cT0[i], end, bCh, br, bg, bb, 1);
       }
 
-      // 2) Caules/ramificações ocultos (fantasmas) convertidos em cilindros 3D PERMANENTES!
-      // Assim em ESQUERDA, DIREITA e ATRÁS todos os caules conectam-se continuamente sem elementos soltos.
-      const gMin = new Int16Array(NORG * H).fill(W);
-      const gMax = new Int16Array(NORG * H).fill(-1);
-      for (let j = 0; j < ghostCount; j++) {
-        const slot = gOwn[j] * H + gy[j];
-        if (gx[j] < gMin[slot]) gMin[slot] = gx[j];
-        if (gx[j] > gMax[slot]) gMax[slot] = gx[j];
+      // Helper para construir base ortonormal a partir de um vetor direção
+      function orthoBasis(dx, dy, dz) {
+        const len = Math.max(1e-5, Math.hypot(dx, dy, dz));
+        const fx = dx / len, fy = dy / len, fz = dz / len;
+        const upX = Math.abs(fy) < 0.9 ? 0 : 1, upY = Math.abs(fy) < 0.9 ? 1 : 0, upZ = 0;
+        let rx = upY * fz - upZ * fy;
+        let ry = upZ * fx - upX * fz;
+        let rz = upX * fy - upY * fx;
+        const rLen = Math.max(1e-5, Math.hypot(rx, ry, rz));
+        rx /= rLen; ry /= rLen; rz /= rLen;
+        const ux = fy * rz - fz * ry;
+        const uy = fz * rx - fx * rz;
+        const uz = fx * ry - fy * rx;
+        return [fx, fy, fz, rx, ry, rz, ux, uy, uz];
       }
 
-      for (let j = 0; j < ghostCount; j++) {
-        const k = gOwn[j], x = gx[j], y = gy[j];
-        const nx = W > 1 ? x / (W - 1) : 0;
-        const ny = H > 1 ? y / (H - 1) : 0;
-        const X = (nx - 0.5) * aspect;
-        const Y = ny - 0.5;
-        const slot = k * H + y;
-        const mid = (gMin[slot] + gMax[slot]) * 0.5;
-        const halfSpan = Math.max(1.5, (gMax[slot] - gMin[slot]) * 0.5);
-        const t = clamp((x - mid) / halfSpan, -1, 1);
-        const rad3D = Math.max(0.010, (halfSpan / Math.max(1, W - 1)) * aspect);
-        const arc = Math.sqrt(Math.max(0.05, 1 - t * t));
-
-        // Z interpolado suavemente atrás das pétalas da frente (oculto em FRENTE, visível em 360°)
-        const zBranch = k === 0 ? -0.025 : Math.min(-0.012, Z_ORGAN[k] * 0.45 - 0.018);
-        const [gr, gg, gb] = parseRgb(gColor[j]);
-
-        // Frente do cilindro do caule oculto
-        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zBranch + rad3D * arc;
-        pNx[ptr] = t * 0.85; pNy[ptr] = 0; pNz[ptr] = arc;
-        pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = gT0[j]; pEnd[ptr] = gT0[j] + RISE_STEM;
-        pChar[ptr] = gChar[j]; pR[ptr] = gr; pG[ptr] = gg; pB[ptr] = gb;
-        pIsBack[ptr] = 0; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = j;
-        ptr++;
-
-        // Verso do cilindro do caule oculto
-        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zBranch - rad3D * arc;
-        pNx[ptr] = t * 0.85; pNy[ptr] = 0; pNz[ptr] = -arc;
-        pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = gT0[j]; pEnd[ptr] = gT0[j] + RISE_STEM;
-        pChar[ptr] = gChar[j]; pR[ptr] = Math.round(gr * 0.88); pG[ptr] = Math.round(gg * 0.88); pB[ptr] = Math.round(gb * 0.88);
-        pIsBack[ptr] = 1; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = j;
-        ptr++;
+      function splinePt(pts, t) {
+        const n = pts.length - 1;
+        const s = clamp(t, 0, 1) * n;
+        const idx = Math.min(n - 1, Math.floor(s));
+        const f = s - idx;
+        const p0 = pts[Math.max(0, idx - 1)];
+        const p1 = pts[idx];
+        const p2 = pts[Math.min(n, idx + 1)];
+        const p3 = pts[Math.min(n, idx + 2)];
+        const f2 = f * f, f3 = f2 * f;
+        return [
+          0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * f + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * f2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * f3),
+          0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * f + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * f2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * f3),
+          0.5 * ((2 * p1[2]) + (-p0[2] + p2[2]) * f + (2 * p0[2] - 5 * p1[2] + 4 * p2[2] - p3[2]) * f2 + (-p0[2] + 3 * p1[2] - 3 * p2[2] + p3[2]) * f3),
+        ];
       }
 
-      // 3) Ponte contínua de ramificação (stemAnchor -> bloomAnchor) para garantir 0% de caules soltos
-      const BRANCH_CHARS = '=+#*';
-      for (let k = 1; k < NORG; k++) {
-        const o = ORG[k];
-        const z0 = 0.0;
-        const z1 = (k === 1 || k === 2 || k === 4) ? (Z_ORGAN[k] - 0.032) : Z_ORGAN[k];
-        const steps = 42;
+      // 2) Caules e ramificações 3D cilíndricos contínuos (IMAGEM 2 — zero partes picadas!)
+      const STEM_CHARS = '=+*#%#*+=';
+      function addTube3D(ctrlPts, rad0, rad1, steps, rings, org, tStart, tDur) {
+        const pts3 = ctrlPts.map(p => [(p[0] - 0.5) * aspect, p[1] - 0.5, p[2]]);
         for (let s = 0; s <= steps; s++) {
           const f = s / steps;
-          const bnx = o.bx + (o.ax - o.bx) * f;
-          const bny = o.by + (o.ay - o.by) * f;
-          const bnz = z0 + (z1 - z0) * f;
-          const bX = (bnx - 0.5) * aspect;
-          const bY = bny - 0.5;
-          const t0 = o.start + f * o.stemDur * 0.85;
-          for (let w = -1; w <= 1; w++) {
-            const ox = bX + (w * 0.005);
-            const ch = BRANCH_CHARS[(s + Math.abs(w)) % BRANCH_CHARS.length];
-            pX[ptr] = ox; pY[ptr] = bY; pZ[ptr] = bnz + (w === 0 ? 0.008 : -0.006);
-            pNx[ptr] = w * 0.6; pNy[ptr] = 0; pNz[ptr] = w === 0 ? 0.9 : -0.7;
-            pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = t0; pEnd[ptr] = t0 + RISE_STEM;
-            pChar[ptr] = ch; pR[ptr] = 104; pG[ptr] = 144; pB[ptr] = 74;
-            pIsBack[ptr] = w === 0 ? 0 : 1; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = -1;
-            ptr++;
+          const p = splinePt(pts3, f);
+          const pNext = splinePt(pts3, Math.min(1, f + 0.02));
+          const pPrev = splinePt(pts3, Math.max(0, f - 0.02));
+          const [, , , rx, ry, rz, ux, uy, uz] = orthoBasis(pNext[0] - pPrev[0], pNext[1] - pPrev[1], pNext[2] - pPrev[2]);
+          const rad = rad0 + (rad1 - rad0) * f;
+          const t0 = tStart + f * tDur;
+          const end = t0 + RISE_STEM;
+          for (let a = 0; a < rings; a++) {
+            const ang = (a / rings) * Math.PI * 2;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const nx = rx * ca + ux * sa;
+            const ny = ry * ca + uy * sa;
+            const nz = rz * ca + uz * sa;
+            const ch = STEM_CHARS[(s + a) % STEM_CHARS.length];
+            const shade = 0.85 + 0.15 * Math.sin(s * 0.35 + a);
+            pushPt(
+              p[0] + nx * rad, p[1] + ny * rad, p[2] + nz * rad,
+              nx, ny, nz, org, 0, t0, end, ch,
+              Math.round(108 * shade), Math.round(148 * shade), Math.round(74 * shade), nz < 0 ? 1 : 0
+            );
           }
         }
       }
+
+      // Caule central completo (da raiz até o cálice da flor do topo)
+      addTube3D([
+        [0.365, 0.955, 0.000],
+        [0.395, 0.820, 0.004],
+        [0.425, 0.650, 0.000],
+        [0.490, 0.460, -0.012],
+        [0.577, 0.292, -0.020],
+      ], 0.015, 0.010, 170, 14, 0, ORG[0].start, ORG[0].stemDur);
+
+      // Ramificação 1 -> Flor inferior direita
+      addTube3D([
+        [0.398, 0.860, 0.004],
+        [0.495, 0.805, 0.020],
+        [0.588, 0.743, 0.030],
+      ], 0.011, 0.009, 80, 12, 1, ORG[1].start, ORG[1].stemDur);
+
+      // Ramificação 2 -> Flor da esquerda
+      addTube3D([
+        [0.405, 0.754, 0.002],
+        [0.398, 0.645, 0.022],
+        [0.389, 0.548, 0.035],
+      ], 0.011, 0.009, 80, 12, 2, ORG[2].start, ORG[2].stemDur);
+
+      // Ramificação 3 -> Broto da direita
+      addTube3D([
+        [0.482, 0.560, -0.006],
+        [0.595, 0.502, -0.024],
+        [0.709, 0.447, -0.040],
+      ], 0.010, 0.008, 80, 12, 3, ORG[3].start, ORG[3].stemDur);
+
+      // Ramificação 5 -> Broto do topo
+      addTube3D([
+        [0.468, 0.495, -0.010],
+        [0.432, 0.360, -0.030],
+        [0.397, 0.230, -0.048],
+      ], 0.010, 0.008, 85, 12, 5, ORG[5].start, ORG[5].stemDur);
+
+      // 3) Botões fechados volumétricos 3D (esferoides alongados de revolução)
+      function addBud3D(basePt, tipPt, maxRad, org, tStart, tDur) {
+        const b = [(basePt[0] - 0.5) * aspect, basePt[1] - 0.5, basePt[2]];
+        const tp = [(tipPt[0] - 0.5) * aspect, tipPt[1] - 0.5, tipPt[2]];
+        const [fx, fy, fz, rx, ry, rz, ux, uy, uz] = orthoBasis(tp[0] - b[0], tp[1] - b[1], tp[2] - b[2]);
+        const len = Math.hypot(tp[0] - b[0], tp[1] - b[1], tp[2] - b[2]);
+        const steps = 58, rings = 20;
+        const BUD_CHARS = '.:-=+*#%#*+=-:.';
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          const profile = Math.sin(Math.pow(u, 0.72) * Math.PI);
+          const rad = maxRad * profile;
+          const cx = b[0] + fx * (u * len);
+          const cy = b[1] + fy * (u * len);
+          const cz = b[2] + fz * (u * len);
+          const t0 = tStart + u * tDur;
+          const end = t0 + RISE_BLOOM;
+          for (let a = 0; a < rings; a++) {
+            const ang = (a / rings) * Math.PI * 2;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const ridge = 1 + 0.07 * Math.cos(ang * 3);
+            const nx = rx * ca + ux * sa;
+            const ny = ry * ca + uy * sa;
+            const nz = rz * ca + uz * sa;
+            const ch = BUD_CHARS[(s + a) % BUD_CHARS.length];
+            const pinkMix = clamp((u - 0.15) / 0.65, 0, 1);
+            const r = Math.round(165 * (1 - pinkMix) + 236 * pinkMix);
+            const g = Math.round(182 * (1 - pinkMix) + 158 * pinkMix);
+            const bl = Math.round(115 * (1 - pinkMix) + 172 * pinkMix);
+            pushPt(
+              cx + nx * rad * ridge, cy + ny * rad * ridge, cz + nz * rad * ridge,
+              nx, ny, nz, org, 1, t0, end, ch, r, g, bl, nz < 0 ? 1 : 0
+            );
+          }
+        }
+      }
+
+      addBud3D([0.709, 0.447, -0.040], [0.835, 0.340, -0.058], 0.036, 3, ORG[3].bloomStart, ORG[3].bloomDur);
+      addBud3D([0.397, 0.230, -0.048], [0.362, 0.042, -0.055], 0.038, 5, ORG[5].bloomStart, ORG[5].bloomDur);
+
+      // 4) Corpos 3D encorpados para as 3 flores de lírio (6 pétalas arqueadas + cálice + estames)
+      function addLilyFlower3D(calyxPt, dirVec, radius, depth, org, tStart, tDur) {
+        const c = [(calyxPt[0] - 0.5) * aspect, calyxPt[1] - 0.5, calyxPt[2]];
+        const [fx, fy, fz, rx, ry, rz, ux, uy, uz] = orthoBasis(dirVec[0], dirVec[1], dirVec[2]);
+        const PETAL_CHARS = '.:-=+*#%#*';
+        const petals = 6;
+        const uSteps = 38, vSteps = 12;
+
+        for (let pIdx = 0; pIdx < petals; pIdx++) {
+          const pAng = (pIdx / petals) * Math.PI * 2 + (org === 1 ? 0.25 : org === 2 ? -0.20 : 0.10);
+          const cp = Math.cos(pAng), sp = Math.sin(pAng);
+          // Direção radial desta pétala no plano perpendicular à flor
+          const pxDir = rx * cp + ux * sp;
+          const pyDir = ry * cp + uy * sp;
+          const pzDir = rz * cp + uz * sp;
+          // Tangente lateral da pétala
+          const txDir = -rx * sp + ux * cp;
+          const tyDir = -ry * sp + uy * cp;
+          const tzDir = -rz * sp + uz * cp;
+
+          for (let iu = 0; iu <= uSteps; iu++) {
+            const u = iu / uSteps;
+            // Curva da trombeta: sai do cálice ao longo de f, abre para fora e recua suavemente na ponta
+            const fwd = depth * (Math.pow(u, 0.72) - 0.14 * Math.max(0, (u - 0.72) / 0.28));
+            const rad = radius * Math.pow(u, 0.82);
+            const halfW = radius * 0.30 * Math.sin(Math.pow(u, 0.68) * Math.PI);
+            const t0 = tStart + u * tDur;
+            const end = t0 + RISE_BLOOM;
+
+            for (let iv = -vSteps; iv <= vSteps; iv++) {
+              const v = iv / vSteps;
+              const cup = (1 - v * v) * 0.012 * Math.sin(u * Math.PI);
+              const px = c[0] + fx * (fwd - cup) + pxDir * rad + txDir * (v * halfW);
+              const py = c[1] + fy * (fwd - cup) + pyDir * rad + tyDir * (v * halfW);
+              const pz = c[2] + fz * (fwd - cup) + pzDir * rad + tzDir * (v * halfW);
+
+              // Normal externa da pétala (para frente/dentro e para trás/fora)
+              const nx = fx * 0.72 + pxDir * 0.58 + txDir * v * 0.28;
+              const ny = fy * 0.72 + pyDir * 0.58 + tyDir * v * 0.28;
+              const nz = fz * 0.72 + pzDir * 0.58 + tzDir * v * 0.28;
+              const nL = Math.max(1e-5, Math.hypot(nx, ny, nz));
+              const nxf = nx / nL, nyf = ny / nL, nzf = nz / nL;
+
+              // Cor fiel aos lírios: cálice verde-rosado -> garganta carmesim -> pétala rosa -> borda clara
+              let r, g, bl;
+              const edge = Math.abs(v);
+              if (u < 0.22) {
+                const ct = u / 0.22;
+                r = Math.round(162 * (1 - ct) + 225 * ct);
+                g = Math.round(176 * (1 - ct) + 92 * ct);
+                bl = Math.round(112 * (1 - ct) + 132 * ct);
+              } else {
+                const light = clamp(edge * 0.75 + Math.max(0, u - 0.65) * 0.6, 0, 1);
+                r = Math.round(232 + 20 * light);
+                g = Math.round(98 + 124 * light);
+                bl = Math.round(138 + 92 * light);
+              }
+              const ch = PETAL_CHARS[Math.min(PETAL_CHARS.length - 1, Math.floor((1 - edge * 0.7) * (PETAL_CHARS.length - 1)))];
+              // Desloca levemente para trás (-0.004) para que em yaw=0 a arte ASCII original vença no Z-buffer
+              pushPt(px, py, pz - 0.004, nxf, nyf, nzf, org, 1, t0, end, ch, r, g, bl, 0);
+              pushPt(px - nxf * 0.008, py - nyf * 0.008, pz - nzf * 0.008 - 0.006, -nxf, -nyf, -nzf, org, 1, t0, end, ch,
+                Math.min(255, Math.round(r * 0.94 + 8)), Math.min(255, Math.round(g * 0.90 + 6)), Math.min(255, Math.round(bl * 0.92 + 8)), 1);
+            }
+          }
+
+          // Estame curvo 3D saindo da garganta para a frente
+          for (let is = 1; is <= 12; is++) {
+            const su = is / 12;
+            const sf = depth * (0.25 + su * 0.88);
+            const sr = radius * 0.24 * Math.sin(su * Math.PI * 0.65);
+            const sx = c[0] + fx * sf + pxDir * sr;
+            const sy = c[1] + fy * sf + pyDir * sr;
+            const sz = c[2] + fz * sf + pzDir * sr;
+            const isAnther = su > 0.82;
+            pushPt(
+              sx, sy, sz, fx, fy, fz, org, 1,
+              tStart + 0.35 * tDur, tStart + tDur + RISE_BLOOM,
+              isAnther ? '#' : '-',
+              isAnther ? 158 : 196, isAnther ? 36 : 204, isAnther ? 34 : 118, 0
+            );
+          }
+        }
+      }
+
+      addLilyFlower3D([0.588, 0.743, 0.030], [0.45, 0.10, 0.89], 0.155, 0.185, 1, ORG[1].bloomStart, ORG[1].bloomDur);
+      addLilyFlower3D([0.389, 0.548, 0.035], [-0.50, -0.05, 0.86], 0.165, 0.195, 2, ORG[2].bloomStart, ORG[2].bloomDur);
+      addLilyFlower3D([0.577, 0.292, -0.020], [0.26, -0.22, 0.94], 0.155, 0.185, 4, ORG[4].bloomStart, ORG[4].bloomDur);
+
+      // 5) Folhas arqueadas em 3D (IMAGEM 2 — cheias e volumosas também vistas de lado)
+      function addLeaf3D(ctrlPts, maxW, org, tStart, tDur) {
+        const pts3 = ctrlPts.map(p => [(p[0] - 0.5) * aspect, p[1] - 0.5, p[2]]);
+        const uSteps = 44, vSteps = 7;
+        const LEAF_CHARS = '.:-=+*#%#*';
+        for (let iu = 0; iu <= uSteps; iu++) {
+          const u = iu / uSteps;
+          const p = splinePt(pts3, u);
+          const pN = splinePt(pts3, Math.min(1, u + 0.03));
+          const pP = splinePt(pts3, Math.max(0, u - 0.03));
+          const [, , , rx, ry, rz, ux, uy, uz] = orthoBasis(pN[0] - pP[0], pN[1] - pP[1], pN[2] - pP[2]);
+          const hw = maxW * Math.sin(Math.pow(u, 0.65) * Math.PI);
+          const t0 = tStart + u * tDur * 0.9;
+          const end = t0 + RISE_STEM;
+          for (let iv = -vSteps; iv <= vSteps; iv++) {
+            const v = iv / vSteps;
+            const fold = Math.abs(v) * 0.008;
+            const lx = p[0] + rx * (v * hw) + ux * fold;
+            const ly = p[1] + ry * (v * hw) + uy * fold;
+            const lz = p[2] + rz * (v * hw) + uz * fold;
+            const ch = LEAF_CHARS[Math.min(LEAF_CHARS.length - 1, Math.floor((1 - Math.abs(v) * 0.5) * (LEAF_CHARS.length - 1)))];
+            const gVal = Math.round(145 + (1 - Math.abs(v)) * 32);
+            pushPt(lx, ly, lz - 0.003, ux, uy, uz, org, 0, t0, end, ch, Math.round(gVal * 0.68), gVal, Math.round(gVal * 0.48), 0);
+            pushPt(lx - ux * 0.006, ly - uy * 0.006, lz - uz * 0.006 - 0.003, -ux, -uy, -uz, org, 0, t0, end, ch, Math.round(gVal * 0.58), Math.round(gVal * 0.86), Math.round(gVal * 0.40), 1);
+          }
+        }
+      }
+
+      // Folhas do caule central e das hastes (conectadas diretamente aos nós do caule)
+      addLeaf3D([[0.382, 0.865, 0.004], [0.245, 0.755, 0.072], [0.120, 0.820, 0.038]], 0.036, 0, ORG[0].start, ORG[0].stemDur);
+      addLeaf3D([[0.398, 0.875, 0.002], [0.585, 0.825, -0.055], [0.715, 0.935, -0.032]], 0.036, 0, ORG[0].start, ORG[0].stemDur);
+      addLeaf3D([[0.422, 0.665, 0.000], [0.255, 0.605, 0.048], [0.115, 0.685, 0.018]], 0.032, 0, ORG[0].start, ORG[0].stemDur);
+      addLeaf3D([[0.400, 0.675, 0.025], [0.265, 0.635, 0.068], [0.130, 0.700, 0.035]], 0.028, 2, ORG[2].start, ORG[2].stemDur);
+      addLeaf3D([[0.505, 0.805, 0.022], [0.640, 0.785, 0.015], [0.745, 0.840, -0.018]], 0.028, 1, ORG[1].start, ORG[1].stemDur);
 
       ptCount = ptr;
       bufValid = false;
@@ -1621,9 +1798,9 @@ function buildHtml(art, scene, options) {
         const nz2 = pNy[i] * sp + nz1 * cp;
 
         const ndotl = Math.max(0, nx1 * lx + ny2 * ly + nz2 * lz);
-        const rim = Math.pow(1 - Math.abs(nz2), 2.0) * 0.20;
-        const depthCue = clamp(0.90 + z2 * 0.42, 0.72, 1.15);
-        const shade = clamp((0.46 + 0.56 * ndotl + rim) * depthCue, 0.30, 1.22);
+        const rim = Math.pow(1 - Math.abs(nz2), 2.0) * 0.22;
+        const depthCue = clamp(0.95 + z2 * 0.32, 0.84, 1.15);
+        const shade = clamp((0.52 + 0.52 * ndotl + rim) * depthCue, 0.38, 1.24);
 
         if (zPt[gIdx] === -1) usedCells.push(gIdx);
         zBuf[gIdx] = z2;
