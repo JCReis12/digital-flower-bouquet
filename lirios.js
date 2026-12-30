@@ -1047,13 +1047,13 @@ function buildHtml(art, scene, options) {
         }
       }
 
-      // Profundidade base (eixo Z) e orientação de cada órgão
-      const Z_ORGAN = [0.0, 0.095, 0.082, -0.045, -0.020, -0.075];
-      const TILT_X  = [0.0, 0.18, -0.20, 0.12, 0.10, -0.08];
-      const TILT_Y  = [0.0, 0.08, -0.05, -0.10, -0.16, -0.12];
+      // Profundidade base (eixo Z) e orientação de cada órgão (calibrado pelas 4 vistas)
+      const Z_ORGAN = [0.0, 0.055, 0.065, -0.030, 0.022, -0.045];
+      const TILT_X  = [0.0, 0.34, -0.36, 0.14, 0.18, -0.06];
+      const TILT_Y  = [0.0, 0.08, -0.04, -0.10, -0.20, -0.08];
 
-      // 2 pontos por célula visível (superfície frontal + superfície traseira para rotação 360°)
-      const maxPts = cellCount * 2;
+      // 2 pontos por célula visível + fantasmas 3D permanentes (frente+verso) + conexões de caule
+      const maxPts = cellCount * 2 + ghostCount * 2 + 1200;
       pX = new Float32Array(maxPts);
       pY = new Float32Array(maxPts);
       pZ = new Float32Array(maxPts);
@@ -1069,6 +1069,8 @@ function buildHtml(art, scene, options) {
       pG = new Uint8Array(maxPts);
       pB = new Uint8Array(maxPts);
       pIsBack = new Uint8Array(maxPts);
+      const pIsGhostPerm = new Uint8Array(maxPts);
+      const pGhostIdx = new Int32Array(maxPts).fill(-1);
 
       let ptr = 0;
 
@@ -1087,6 +1089,9 @@ function buildHtml(art, scene, options) {
         const [r, g, b] = parseRgb(cColor[i]);
         const end = cT0[i] + (part ? RISE_BLOOM : RISE_STEM);
 
+        // Detecta estames/pistilos internos (vermelho/marrom escuro no interior das flores abertas)
+        const isStamen = (part === 1 && (k === 1 || k === 2 || k === 4) && u < 0.65 && r > g * 1.45 && g < 110 && b < 110);
+
         let zf = Z_ORGAN[k], zb = zf - 0.014;
         let nxf = 0, nyf = 0, nzf = 1;
         let nxb = 0, nyb = 0, nzb = -1;
@@ -1098,36 +1103,43 @@ function buildHtml(art, scene, options) {
           const mid = (x0 + x1) * 0.5;
           const halfSpan = Math.max(1.5, (x1 - x0) * 0.5);
           const t = clamp((x - mid) / halfSpan, -1, 1);
-          const rad3D = Math.max(0.010, (halfSpan / Math.max(1, W - 1)) * aspect);
-          const arc = Math.sqrt(Math.max(0.04, 1 - t * t));
+          const rad3D = Math.max(0.011, (halfSpan / Math.max(1, W - 1)) * aspect);
+          const arc = Math.sqrt(Math.max(0.05, 1 - t * t));
 
           zf = Z_ORGAN[k] + rad3D * arc;
           zb = Z_ORGAN[k] - rad3D * arc;
           nxf = t * 0.85; nyf = TILT_Y[k] * 0.3; nzf = arc;
           nxb = t * 0.85; nyb = TILT_Y[k] * 0.3; nzb = -arc;
         } else if (part === 1) {
-          // Trombeta 3D das flores de lírio: garganta funda -> pétalas arqueiam para frente -> pontas curvam para trás
-          const bell = Math.sin(Math.min(1, u / 0.78) * Math.PI);
-          const tipCurl = Math.max(0, (u - 0.68) / 0.32);
-          const zCup = -0.052 * (1 - u) + 0.095 * bell - 0.032 * tipCurl;
-          const tiltShift = dx * TILT_X[k] * 0.35 + dy * TILT_Y[k] * 0.35;
-          zf = Z_ORGAN[k] + zCup + tiltShift;
-          zb = zf - 0.015;
+          // Funil convexo monotônico: cálice no fundo (u=0) -> pétalas abrem para frente -> pontas suaves
+          // Nunca cria cavidade côncava vista por trás!
+          const funnel = Math.pow(u, 0.68) * 0.125;
+          const tipSoft = Math.max(0, (u - 0.80) / 0.20) * 0.014;
+          const tiltShift = dx * TILT_X[k] * 0.32 + dy * TILT_Y[k] * 0.32;
+          zf = Z_ORGAN[k] - 0.035 + funnel - tipSoft + tiltShift + (isStamen ? 0.022 : 0);
+          zb = Z_ORGAN[k] - 0.035 + funnel - tipSoft + tiltShift - 0.012;
 
           const invLen = 1 / Math.max(0.02, Math.sqrt(dx * dx + dy * dy));
-          const flare = (u < 0.55 ? 0.45 : 0.25);
-          nxf = dx * invLen * flare + TILT_X[k];
-          nyf = dy * invLen * flare + TILT_Y[k];
+          const flare = u < 0.45 ? 0.48 : 0.30;
+          nxf = dx * invLen * flare + TILT_X[k] * 0.5;
+          nyf = dy * invLen * flare + TILT_Y[k] * 0.5;
           nzf = 0.88;
           const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
           nxf /= nLen; nyf /= nLen; nzf /= nLen;
-          nxb = -nxf; nyb = -nyf; nzb = -nzf;
+
+          // Normal traseira aponta radialmente para fora do cone convexo (cálice -> pétalas)
+          nxb = dx * invLen * 0.42 - TILT_X[k] * 0.2;
+          nyb = dy * invLen * 0.42 - TILT_Y[k] * 0.2;
+          nzb = -0.88;
+          const nbLen = Math.sqrt(nxb * nxb + nyb * nyb + nzb * nzb);
+          nxb /= nbLen; nyb /= nbLen; nzb /= nbLen;
         } else {
-          // Folhas arqueadas em 3D (curvam para frente no meio e para trás nas pontas)
-          const arch = Math.sin(u * Math.PI) * 0.075 - Math.max(0, u - 0.75) * 0.08;
-          const ridge = Math.sin((ny * 18) % Math.PI) * 0.008;
+          // Folhas arqueadas em 3D (curva suave conectada ao caule)
+          const archSign = (k === 0 && nx > 0.42) ? -0.55 : 1.0;
+          const arch = (Math.sin(u * Math.PI) * 0.068 - Math.max(0, u - 0.78) * 0.06) * archSign;
+          const ridge = Math.sin((ny * 16) % Math.PI) * 0.006;
           zf = Z_ORGAN[k] + arch + ridge;
-          zb = zf - 0.012;
+          zb = zf - 0.011;
           const side = X < 0 ? -0.25 : 0.25;
           nxf = side; nyf = -0.22 + u * 0.45; nzf = 0.90;
           const nLen = Math.sqrt(nxf * nxf + nyf * nyf + nzf * nzf);
@@ -1135,7 +1147,7 @@ function buildHtml(art, scene, options) {
           nxb = -nxf; nyb = -nyf; nzb = -nzf;
         }
 
-        // Ponto frontal (idêntico ao ASCII original em yaw=0, pitch=0)
+        // Ponto frontal
         cellToPt[i] = ptr;
         pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zf;
         pNx[ptr] = nxf; pNy[ptr] = nyf; pNz[ptr] = nzf;
@@ -1144,37 +1156,110 @@ function buildHtml(art, scene, options) {
         pIsBack[ptr] = 0;
         ptr++;
 
-        // Ponto traseiro (forma o verso das pétalas, folhas e cilindros em 360°)
-        pX[ptr] = X - nxf * 0.004; pY[ptr] = Y - nyf * 0.004; pZ[ptr] = zb;
+        // Ponto traseiro (verso das pétalas sem estames atravessando, cálice verde-rosado na base)
+        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zb;
         pNx[ptr] = nxb; pNy[ptr] = nyb; pNz[ptr] = nzb;
         pOrg[ptr] = k; pPart[ptr] = part; pT0[ptr] = cT0[i]; pEnd[ptr] = end;
-        pChar[ptr] = cChar[i];
-        // Verso das pétalas é levemente mais suave/pálido como na natureza
-        pR[ptr] = part === 1 ? Math.min(255, Math.round(r * 0.88 + 18)) : Math.round(r * 0.88);
-        pG[ptr] = part === 1 ? Math.min(255, Math.round(g * 0.88 + 14)) : Math.round(g * 0.88);
-        pB[ptr] = part === 1 ? Math.min(255, Math.round(b * 0.88 + 16)) : Math.round(b * 0.88);
+        pChar[ptr] = isStamen ? '=' : cChar[i];
+        if (part === 1 && (k === 1 || k === 2 || k === 4)) {
+          if (isStamen) {
+            // Substitui estames no verso pela cor suave do cálice/pétala traseira
+            const calyxT = clamp(1 - u / 0.35, 0, 1);
+            pR[ptr] = Math.round(218 * (1 - calyxT) + 158 * calyxT);
+            pG[ptr] = Math.round(138 * (1 - calyxT) + 174 * calyxT);
+            pB[ptr] = Math.round(166 * (1 - calyxT) + 116 * calyxT);
+          } else if (u < 0.24) {
+            const calyxT = 1 - u / 0.24;
+            pR[ptr] = Math.round(r * (1 - calyxT * 0.45) + 148 * calyxT * 0.45);
+            pG[ptr] = Math.round(g * (1 - calyxT * 0.45) + 168 * calyxT * 0.45);
+            pB[ptr] = Math.round(b * (1 - calyxT * 0.45) + 108 * calyxT * 0.45);
+          } else {
+            pR[ptr] = Math.min(255, Math.round(r * 0.88 + 16));
+            pG[ptr] = Math.min(255, Math.round(g * 0.88 + 12));
+            pB[ptr] = Math.min(255, Math.round(b * 0.88 + 14));
+          }
+        } else {
+          pR[ptr] = Math.round(r * 0.88);
+          pG[ptr] = Math.round(g * 0.88);
+          pB[ptr] = Math.round(b * 0.88);
+        }
         pIsBack[ptr] = 1;
         ptr++;
       }
 
-      ptCount = ptr;
-
-      // Geometria 3D para células-fantasma (atrás das pétalas frontais)
-      gZ = new Float32Array(ghostCount);
-      gNx = new Float32Array(ghostCount);
-      gNy = new Float32Array(ghostCount);
-      gNz = new Float32Array(ghostCount);
-      gR = new Uint8Array(ghostCount);
-      gG = new Uint8Array(ghostCount);
-      gB = new Uint8Array(ghostCount);
+      // 2) Caules/ramificações ocultos (fantasmas) convertidos em cilindros 3D PERMANENTES!
+      // Assim em ESQUERDA, DIREITA e ATRÁS todos os caules conectam-se continuamente sem elementos soltos.
+      const gMin = new Int16Array(NORG * H).fill(W);
+      const gMax = new Int16Array(NORG * H).fill(-1);
+      for (let j = 0; j < ghostCount; j++) {
+        const slot = gOwn[j] * H + gy[j];
+        if (gx[j] < gMin[slot]) gMin[slot] = gx[j];
+        if (gx[j] > gMax[slot]) gMax[slot] = gx[j];
+      }
 
       for (let j = 0; j < ghostCount; j++) {
-        const k = gOwn[j];
-        gZ[j] = Z_ORGAN[k];
-        gNx[j] = 0; gNy[j] = 0; gNz[j] = 1;
+        const k = gOwn[j], x = gx[j], y = gy[j];
+        const nx = W > 1 ? x / (W - 1) : 0;
+        const ny = H > 1 ? y / (H - 1) : 0;
+        const X = (nx - 0.5) * aspect;
+        const Y = ny - 0.5;
+        const slot = k * H + y;
+        const mid = (gMin[slot] + gMax[slot]) * 0.5;
+        const halfSpan = Math.max(1.5, (gMax[slot] - gMin[slot]) * 0.5);
+        const t = clamp((x - mid) / halfSpan, -1, 1);
+        const rad3D = Math.max(0.010, (halfSpan / Math.max(1, W - 1)) * aspect);
+        const arc = Math.sqrt(Math.max(0.05, 1 - t * t));
+
+        // Z interpolado suavemente atrás das pétalas da frente (oculto em FRENTE, visível em 360°)
+        const zBranch = k === 0 ? -0.025 : Math.min(-0.012, Z_ORGAN[k] * 0.45 - 0.018);
         const [gr, gg, gb] = parseRgb(gColor[j]);
-        gR[j] = gr; gG[j] = gg; gB[j] = gb;
+
+        // Frente do cilindro do caule oculto
+        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zBranch + rad3D * arc;
+        pNx[ptr] = t * 0.85; pNy[ptr] = 0; pNz[ptr] = arc;
+        pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = gT0[j]; pEnd[ptr] = gT0[j] + RISE_STEM;
+        pChar[ptr] = gChar[j]; pR[ptr] = gr; pG[ptr] = gg; pB[ptr] = gb;
+        pIsBack[ptr] = 0; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = j;
+        ptr++;
+
+        // Verso do cilindro do caule oculto
+        pX[ptr] = X; pY[ptr] = Y; pZ[ptr] = zBranch - rad3D * arc;
+        pNx[ptr] = t * 0.85; pNy[ptr] = 0; pNz[ptr] = -arc;
+        pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = gT0[j]; pEnd[ptr] = gT0[j] + RISE_STEM;
+        pChar[ptr] = gChar[j]; pR[ptr] = Math.round(gr * 0.88); pG[ptr] = Math.round(gg * 0.88); pB[ptr] = Math.round(gb * 0.88);
+        pIsBack[ptr] = 1; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = j;
+        ptr++;
       }
+
+      // 3) Ponte contínua de ramificação (stemAnchor -> bloomAnchor) para garantir 0% de caules soltos
+      const BRANCH_CHARS = '=+#*';
+      for (let k = 1; k < NORG; k++) {
+        const o = ORG[k];
+        const z0 = 0.0;
+        const z1 = (k === 1 || k === 2 || k === 4) ? (Z_ORGAN[k] - 0.032) : Z_ORGAN[k];
+        const steps = 42;
+        for (let s = 0; s <= steps; s++) {
+          const f = s / steps;
+          const bnx = o.bx + (o.ax - o.bx) * f;
+          const bny = o.by + (o.ay - o.by) * f;
+          const bnz = z0 + (z1 - z0) * f;
+          const bX = (bnx - 0.5) * aspect;
+          const bY = bny - 0.5;
+          const t0 = o.start + f * o.stemDur * 0.85;
+          for (let w = -1; w <= 1; w++) {
+            const ox = bX + (w * 0.005);
+            const ch = BRANCH_CHARS[(s + Math.abs(w)) % BRANCH_CHARS.length];
+            pX[ptr] = ox; pY[ptr] = bY; pZ[ptr] = bnz + (w === 0 ? 0.008 : -0.006);
+            pNx[ptr] = w * 0.6; pNy[ptr] = 0; pNz[ptr] = w === 0 ? 0.9 : -0.7;
+            pOrg[ptr] = k; pPart[ptr] = 0; pT0[ptr] = t0; pEnd[ptr] = t0 + RISE_STEM;
+            pChar[ptr] = ch; pR[ptr] = 104; pG[ptr] = 144; pB[ptr] = 74;
+            pIsBack[ptr] = w === 0 ? 0 : 1; pIsGhostPerm[ptr] = 1; pGhostIdx[ptr] = -1;
+            ptr++;
+          }
+        }
+      }
+
+      ptCount = ptr;
       bufValid = false;
     }
 
@@ -1186,14 +1271,31 @@ function buildHtml(art, scene, options) {
         const bIdx = idx + 1;
         if (bIdx < ptCount && pIsBack[bIdx]) {
           const part = pPart[bIdx];
-          pR[bIdx] = part === 1 ? Math.min(255, Math.round(r * 0.88 + 18)) : Math.round(r * 0.88);
-          pG[bIdx] = part === 1 ? Math.min(255, Math.round(g * 0.88 + 14)) : Math.round(g * 0.88);
-          pB[bIdx] = part === 1 ? Math.min(255, Math.round(b * 0.88 + 16)) : Math.round(b * 0.88);
+          const k = pOrg[bIdx];
+          const u = cU[i];
+          const isStamen = (part === 1 && (k === 1 || k === 2 || k === 4) && u < 0.65 && r > g * 1.45 && g < 110 && b < 110);
+          if (part === 1 && (k === 1 || k === 2 || k === 4)) {
+            if (isStamen) {
+              const calyxT = clamp(1 - u / 0.35, 0, 1);
+              pR[bIdx] = Math.round(218 * (1 - calyxT) + 158 * calyxT);
+              pG[bIdx] = Math.round(138 * (1 - calyxT) + 174 * calyxT);
+              pB[bIdx] = Math.round(166 * (1 - calyxT) + 116 * calyxT);
+            } else if (u < 0.24) {
+              const calyxT = 1 - u / 0.24;
+              pR[bIdx] = Math.round(r * (1 - calyxT * 0.45) + 148 * calyxT * 0.45);
+              pG[bIdx] = Math.round(g * (1 - calyxT * 0.45) + 168 * calyxT * 0.45);
+              pB[bIdx] = Math.round(b * (1 - calyxT * 0.45) + 108 * calyxT * 0.45);
+            } else {
+              pR[bIdx] = Math.min(255, Math.round(r * 0.88 + 16));
+              pG[bIdx] = Math.min(255, Math.round(g * 0.88 + 12));
+              pB[bIdx] = Math.min(255, Math.round(b * 0.88 + 14));
+            }
+          } else {
+            pR[bIdx] = Math.round(r * 0.88);
+            pG[bIdx] = Math.round(g * 0.88);
+            pB[bIdx] = Math.round(b * 0.88);
+          }
         }
-      }
-      for (let j = 0; j < ghostCount; j++) {
-        const [gr, gg, gb] = parseRgb(gColor[j]);
-        gR[j] = gr; gG[j] = gg; gB[j] = gb;
       }
       bufValid = false;
     }
@@ -1455,12 +1557,12 @@ function buildHtml(art, scene, options) {
 
       // Âncoras 3D (garganta/base) rotacionadas para a abertura das pétalas durante a entrada
       if (pending > 0) {
-        const Z_ORGAN = [0.0, 0.095, 0.082, -0.045, -0.020, -0.075];
+        const Z_ORGAN = [0.0, 0.055, 0.065, -0.030, 0.022, -0.045];
         for (let k = 0; k < NORG; k++) {
           const o = ORG[k];
           anchor3D[k * 3]     = (o.ax - 0.5) * aspect;
           anchor3D[k * 3 + 1] = o.ay - 0.5;
-          anchor3D[k * 3 + 2] = Z_ORGAN[k];
+          anchor3D[k * 3 + 2] = (k === 1 || k === 2 || k === 4) ? (Z_ORGAN[k] - 0.035) : Z_ORGAN[k];
         }
       }
 
@@ -1470,7 +1572,7 @@ function buildHtml(art, scene, options) {
       const gridOriginX = centerX - (gridCols * 0.5) * charW;
       const gridOriginY = centerY - (gridRows * 0.5) * lineH;
 
-      // Projeta todos os pontos 3D (frente + verso) no Z-buffer da grade ASCII
+      // Projeta todos os pontos 3D (frente + verso + ramificações permanentes) no Z-buffer da grade ASCII
       for (let i = 0; i < ptCount; i++) {
         let px = pX[i], py = pY[i], pz = pZ[i];
         let alpha = 1;
@@ -1531,54 +1633,6 @@ function buildHtml(art, scene, options) {
         zIsGhost[gIdx] = 0;
         zDrawX[gIdx] = gridOriginX + col * charW;
         zDrawY[gIdx] = gridOriginY + row * lineH;
-      }
-
-      // Fantasmas 3D durante a introdução (caules atrás de pétalas ainda não abertas)
-      if (introActive) {
-        for (let j = 0; j < ghostCount; j++) {
-          const p = clamp((t - gT0[j]) / RISE_STEM, 0, 1);
-          if (p <= 0.004) continue;
-          const occ = gOcc[j];
-          if (occ >= 0 && settled[occ]) continue;
-          const cid = gCover[j];
-          let cover = 0;
-          if (cid >= 0) {
-            const fp = clamp((t - cT0[cid]) / (cPart[cid] ? RISE_BLOOM : RISE_STEM), 0, 1);
-            cover = smoothstep(0, 0.45, fp);
-          }
-          if (cover >= 0.995) continue;
-
-          const alpha = smoothstep(0, 0.4, p) * (1 - cover);
-          if (alpha <= 0.01) continue;
-
-          const gx3 = ((gx[j] / (W - 1)) - 0.5) * aspect;
-          const gy3 = (gy[j] / (H - 1)) - 0.5 + (1 - easeOutCubic(p)) * (3.5 / H);
-          const gz3 = gZ[j];
-
-          const x1 = gx3 * cy + gz3 * sy;
-          const z1 = -gx3 * sy + gz3 * cy;
-          const y2 = gy3 * cp - z1 * sp;
-          const z2 = gy3 * sp + z1 * cp;
-
-          const persp = camDist / (camDist - z2);
-          const sx = centerX + x1 * persp * totalH;
-          const syPos = centerY + y2 * persp * totalH;
-          const col = Math.round((sx - gridOriginX) * invCharW);
-          const row = Math.round((syPos - gridOriginY) * invLineH);
-          if (col < 0 || col >= gridCols || row < 0 || row >= gridRows) continue;
-
-          const gIdx = row * gridCols + col;
-          if (z2 <= zBuf[gIdx]) continue;
-
-          if (zPt[gIdx] === -1) usedCells.push(gIdx);
-          zBuf[gIdx] = z2;
-          zPt[gIdx] = j;
-          zShade[gIdx] = 0.92;
-          zAlpha[gIdx] = alpha;
-          zIsGhost[gIdx] = 1;
-          zDrawX[gIdx] = gridOriginX + col * charW;
-          zDrawY[gIdx] = gridOriginY + row * lineH;
-        }
       }
 
       targetCtx.clearRect(0, 0, vw, vh);
