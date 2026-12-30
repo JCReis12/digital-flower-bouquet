@@ -1130,9 +1130,6 @@ function buildHtml(art, scene, options) {
     }
 
     let startTime = performance.now();
-    const rowDx = new Float32Array(H);
-    const rowDy = new Float32Array(H);
-    const rowShimmer = new Float32Array(H);
     const anchorPx = new Float32Array(NORG * 2);
 
     function restart() {
@@ -1147,32 +1144,20 @@ function buildHtml(art, scene, options) {
 
       const real = (now - startTime) / 1000;
       const t = Math.max(0, real * SPEED - START_DELAY);
-      const breezeStrength = smoothstep(0.4, 2.8, real);
+      const moteFade = smoothstep(0.4, 2.8, real);
 
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const dpr = window.devicePixelRatio || 1;
 
       ctx.globalAlpha = 1;
       ctx.fillStyle = darkTheme ? '#161616' : '#f8f8f7';
       ctx.fillRect(0, 0, vw, vh);
 
-      drawWindMotes(real, vw, vh, breezeStrength);
+      drawWindMotes(real, vw, vh, moteFade);
 
       ctx.font = fontSpec(fontSize);
       ctx.textBaseline = 'top';
       const mono = monoColor();
-      const breezeAmp = Math.max(2, totalW * 0.012);
-
-      for (let y = 0; y < H; y++) {
-        const r = rows[y];
-        const primary = Math.sin(real * 1.05 + r.ny * 3.1);
-        const secondary = 0.42 * Math.sin(real * 0.62 - r.ny * 1.9 + 1.3);
-        const gust = 0.72 + 0.28 * Math.sin(real * 0.34);
-        rowDx[y] = (primary + secondary) * gust * r.flex * breezeAmp * breezeStrength;
-        rowDy[y] = Math.sin(real * 0.85 + r.ny * 2.2) * lineH * 0.18 * r.flex * breezeStrength;
-        rowShimmer[y] = 1 - 0.07 * (0.5 + 0.5 * Math.sin(real * 1.2 + r.ny * 3.0)) * breezeStrength;
-      }
 
       // elementos que terminaram -> viram parte do buffer
       let pending = 0;
@@ -1187,26 +1172,18 @@ function buildHtml(art, scene, options) {
         }
       }
 
-      // 1) já prontos: fatias do buffer (com o balanço do vento por linha)
+      // 1) já prontos: desenha o buffer reto e sem distorção de vento
       if (pending < NORG) {
-        const srcW = buf.width;
-        const rowSrc = lineH * dpr;
-        for (let y = 0; y < H; y++) {
-          const sy = Math.round(y * rowSrc);
-          const sh = Math.min(Math.round((y + 1) * rowSrc) - sy, buf.height - sy);
-          if (sh <= 0) continue;
-          ctx.globalAlpha = clamp(rowShimmer[y], 0, 1);
-          ctx.drawImage(buf, 0, sy, srcW, sh, originX + rowDx[y], originY + sy / dpr + rowDy[y], totalW, sh / dpr);
-        }
+        ctx.globalAlpha = 1;
+        ctx.drawImage(buf, 0, 0, buf.width, buf.height, originX, originY, totalW, totalH);
       }
 
       if (pending > 0) {
         // posições (em pixels) onde cada flor/botão começa a abrir
         for (let k = 0; k < NORG; k++) {
           const o = ORG[k];
-          const row = clamp(Math.round(o.ay * (H - 1)), 0, H - 1);
-          anchorPx[k * 2] = originX + o.ax * totalW + rowDx[row];
-          anchorPx[k * 2 + 1] = originY + o.ay * totalH + rowDy[row];
+          anchorPx[k * 2] = originX + o.ax * totalW;
+          anchorPx[k * 2 + 1] = originY + o.ay * totalH;
         }
 
         // progresso de cada caractere dos elementos ainda em crescimento
@@ -1231,13 +1208,13 @@ function buildHtml(art, scene, options) {
           if (cover >= 0.995) continue;
 
           const x = gx[j], y = gy[j];
-          const alpha = smoothstep(0, 0.4, p) * (1 - cover) * rowShimmer[y];
+          const alpha = smoothstep(0, 0.4, p) * (1 - cover);
           if (alpha <= 0.01) continue;
           const rise = (1 - easeOutCubic(p)) * lineH * 3.5;
           const c = colorMode ? gColor[j] : mono;
           if (c !== last) { ctx.fillStyle = c; last = c; }
           ctx.globalAlpha = clamp(alpha, 0, 1);
-          ctx.fillText(gChar[j], originX + x * charW + rowDx[y], originY + y * lineH + rowDy[y] + rise);
+          ctx.fillText(gChar[j], originX + x * charW, originY + y * lineH + rise);
         }
 
         // 3) caracteres reais da arte, elemento por elemento
@@ -1252,8 +1229,8 @@ function buildHtml(art, scene, options) {
             const p = fgA[i];
             if (p <= 0.004) continue;
             const x = cxArr[i], y = cyArr[i];
-            const tx = originX + x * charW + rowDx[y];
-            const ty = originY + y * lineH + rowDy[y];
+            const tx = originX + x * charW;
+            const ty = originY + y * lineH;
             let dx, dy;
             if (cPart[i]) {
               // pétalas e botões desabrocham a partir da garganta
@@ -1265,7 +1242,7 @@ function buildHtml(art, scene, options) {
               dx = tx;
               dy = ty + (1 - easeOutCubic(p)) * lineH * 3.5;
             }
-            ctx.globalAlpha = clamp(smoothstep(0, cPart[i] ? 0.65 : 0.4, p) * rowShimmer[y], 0, 1);
+            ctx.globalAlpha = clamp(smoothstep(0, cPart[i] ? 0.65 : 0.4, p), 0, 1);
             const c = colorMode ? cColor[i] : mono;
             if (c !== last) { ctx.fillStyle = c; last = c; }
             ctx.fillText(cChar[i], dx, dy);
