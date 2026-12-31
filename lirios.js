@@ -1454,23 +1454,24 @@ function buildHtml(art, scene, options) {
           if (part === 1 && (k === 1 || k === 2 || k === 4)) {
             if (isStamen) {
               const calyxT = clamp(1 - u / 0.35, 0, 1);
-              pR[bIdx] = Math.round(218 * (1 - calyxT) + 158 * calyxT);
-              pG[bIdx] = Math.round(138 * (1 - calyxT) + 174 * calyxT);
-              pB[bIdx] = Math.round(166 * (1 - calyxT) + 116 * calyxT);
+              pR[bIdx] = Math.round(226 * (1 - calyxT) + 158 * calyxT);
+              pG[bIdx] = Math.round(126 * (1 - calyxT) + 178 * calyxT);
+              pB[bIdx] = Math.round(162 * (1 - calyxT) + 112 * calyxT);
             } else if (u < 0.24) {
               const calyxT = 1 - u / 0.24;
               pR[bIdx] = Math.round(r * (1 - calyxT * 0.45) + 148 * calyxT * 0.45);
-              pG[bIdx] = Math.round(g * (1 - calyxT * 0.45) + 168 * calyxT * 0.45);
-              pB[bIdx] = Math.round(b * (1 - calyxT * 0.45) + 108 * calyxT * 0.45);
+              pG[bIdx] = Math.round(g * (1 - calyxT * 0.45) + 174 * calyxT * 0.45);
+              pB[bIdx] = Math.round(b * (1 - calyxT * 0.45) + 106 * calyxT * 0.45);
             } else {
-              pR[bIdx] = Math.min(255, Math.round(r * 0.88 + 16));
-              pG[bIdx] = Math.min(255, Math.round(g * 0.88 + 12));
-              pB[bIdx] = Math.min(255, Math.round(b * 0.88 + 14));
+              // Mantém o verso das pétalas rosado e vivo (sem acinzentar)
+              pR[bIdx] = Math.min(255, Math.round(r * 0.96 + 14));
+              pG[bIdx] = Math.min(255, Math.round(g * 0.85 + 6));
+              pB[bIdx] = Math.min(255, Math.round(b * 0.90 + 10));
             }
           } else {
-            pR[bIdx] = Math.round(r * 0.88);
-            pG[bIdx] = Math.round(g * 0.88);
-            pB[bIdx] = Math.round(b * 0.88);
+            pR[bIdx] = Math.round(r * 0.86);
+            pG[bIdx] = Math.round(g * 0.95);
+            pB[bIdx] = Math.round(b * 0.82);
           }
         }
       }
@@ -1530,12 +1531,31 @@ function buildHtml(art, scene, options) {
         }
         if (rgb) {
           let r = rgb[0], g = rgb[1], b = rgb[2];
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (lum < 68) {
-            const boost = 68 / Math.max(lum, 18);
+          let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum < 72) {
+            const boost = 72 / Math.max(lum, 18);
             r = Math.min(255, Math.round(r * boost));
             g = Math.min(255, Math.round(g * boost));
             b = Math.min(255, Math.round(b * boost));
+            lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          }
+          // Realça saturação suavemente para eliminar tons acinzentados
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          if (sat < 22) {
+            // Pixel muito neutro/cinza -> tinge com a cor botânica natural do órgão
+            const k = cOrg[i], part = cPart[i];
+            let tr = 242, tg = 164, tb = 192;
+            if (!part) { tr = 114; tg = 158; tb = 78; }
+            else if (k === 3 || k === 5) { tr = 216; tg = 168; tb = 156; }
+            const mix = 0.55;
+            r = Math.round(r * (1 - mix) + tr * mix);
+            g = Math.round(g * (1 - mix) + tg * mix);
+            b = Math.round(b * (1 - mix) + tb * mix);
+          } else {
+            const satBoost = 1.18;
+            r = clamp(Math.round(lum + (r - lum) * satBoost), 0, 255);
+            g = clamp(Math.round(lum + (g - lum) * satBoost), 0, 255);
+            b = clamp(Math.round(lum + (b - lum) * satBoost), 0, 255);
           }
           cColor[i] = 'rgb(' + r + ',' + g + ',' + b + ')';
         }
@@ -1799,8 +1819,8 @@ function buildHtml(art, scene, options) {
 
         const ndotl = Math.max(0, nx1 * lx + ny2 * ly + nz2 * lz);
         const rim = Math.pow(1 - Math.abs(nz2), 2.0) * 0.22;
-        const depthCue = clamp(0.95 + z2 * 0.32, 0.84, 1.15);
-        const shade = clamp((0.52 + 0.52 * ndotl + rim) * depthCue, 0.38, 1.24);
+        const depthCue = clamp(0.95 + z2 * 0.30, 0.86, 1.15);
+        const shade = clamp((0.56 + 0.48 * ndotl + rim) * depthCue, 0.50, 1.24);
 
         if (zPt[gIdx] === -1) usedCells.push(gIdx);
         zBuf[gIdx] = z2;
